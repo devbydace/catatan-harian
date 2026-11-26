@@ -8,9 +8,21 @@ import {
   timestamp,
   date,
   jsonb,
+  index,
   uniqueIndex,
 } from "drizzle-orm/pg-core";
 import { relations } from "drizzle-orm";
+
+export interface UserSettings {
+  reminderAttendanceMorning?: boolean; // Pengingat absen pagi (mis. 07:30)
+  reminderAttendanceTime?: string;     // Jam pengingat (default "07:30")
+  reminderDays?: "all" | "mon_fri" | "mon_sat"; // Hari aktif pengingat pagi
+  enableNightSummary?: boolean;        // Aktifkan rekap malam otomatis
+  dailySummaryTime?: string;           // Jam rekap malam (default "21:00")
+  lastMorningReminderDate?: string;    // Idempotensi harian YYYY-MM-DD
+  lastNightSummaryDate?: string;       // Idempotensi harian YYYY-MM-DD
+  lastPaydayReminderMonth?: string;    // Idempotensi bulanan YYYY-MM
+}
 
 // 1. Users (Data Pengguna)
 export const users = pgTable("users", {
@@ -20,13 +32,11 @@ export const users = pgTable("users", {
   username: text("username"),
   timezone: text("timezone").notNull().default("Asia/Jakarta"),
   defaultWalletId: bigint("default_wallet_id", { mode: "number" }),
-  settings: jsonb("settings").$type<{
-    reminderAttendanceMorning?: boolean; // Pengingat absen pagi (mis. 07:30)
-    reminderAttendanceTime?: string;    // Jam pengingat (default "07:30")
-    dailySummaryTime?: string;          // Jam rekap malam (default "21:00")
-  }>().default({
+  settings: jsonb("settings").$type<UserSettings>().default({
     reminderAttendanceMorning: true,
     reminderAttendanceTime: "07:30",
+    reminderDays: "all",
+    enableNightSummary: true,
     dailySummaryTime: "21:00",
   }),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
@@ -61,42 +71,58 @@ export const categories = pgTable("categories", {
 });
 
 // 4. Transactions (Pencatatan Keuangan Harian)
-export const transactions = pgTable("transactions", {
-  id: bigserial("id", { mode: "number" }).primaryKey(),
-  userId: bigint("user_id", { mode: "number" })
-    .notNull()
-    .references(() => users.id, { onDelete: "cascade" }),
-  walletId: bigint("wallet_id", { mode: "number" })
-    .notNull()
-    .references(() => wallets.id, { onDelete: "restrict" }),
-  toWalletId: bigint("to_wallet_id", { mode: "number" }).references(() => wallets.id, {
-    onDelete: "restrict",
-  }), // Diisi hanya saat transfer antar dompet
-  categoryId: bigint("category_id", { mode: "number" }).references(() => categories.id, {
-    onDelete: "set null",
-  }),
-  type: text("type").notNull(), // income | expense | transfer | adjustment
-  amount: bigint("amount", { mode: "number" }).notNull(), // Selalu positif dalam Rupiah bulat (BIGINT)
-  note: text("note"),
-  occurredAt: timestamp("occurred_at", { withTimezone: true }).defaultNow().notNull(),
-  source: text("source").notNull().default("chat"), // chat | attendance | salary | transfer
-  deletedAt: timestamp("deleted_at", { withTimezone: true }), // Soft-delete untuk fitur Undo
-  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-});
+export const transactions = pgTable(
+  "transactions",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    userId: bigint("user_id", { mode: "number" })
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    walletId: bigint("wallet_id", { mode: "number" })
+      .notNull()
+      .references(() => wallets.id, { onDelete: "restrict" }),
+    toWalletId: bigint("to_wallet_id", { mode: "number" }).references(() => wallets.id, {
+      onDelete: "restrict",
+    }), // Diisi hanya saat transfer antar dompet
+    categoryId: bigint("category_id", { mode: "number" }).references(() => categories.id, {
+      onDelete: "set null",
+    }),
+    type: text("type").notNull(), // income | expense | transfer | adjustment
+    amount: bigint("amount", { mode: "number" }).notNull(), // Selalu positif dalam Rupiah bulat (BIGINT), kecuali adjustment boleh bertanda atau disimpan absolut sesuai arah
+    note: text("note"),
+    occurredAt: timestamp("occurred_at", { withTimezone: true }).defaultNow().notNull(),
+    source: text("source").notNull().default("chat"), // chat | attendance | salary | transfer | adjustment
+    deletedAt: timestamp("deleted_at", { withTimezone: true }), // Soft-delete untuk fitur Undo
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index("tx_user_occurred_idx").on(table.userId, table.occurredAt),
+  ]
+);
 
 // 5. Budgets (Anggaran Bulanan per Kategori)
-export const budgets = pgTable("budgets", {
-  id: bigserial("id", { mode: "number" }).primaryKey(),
-  userId: bigint("user_id", { mode: "number" })
-    .notNull()
-    .references(() => users.id, { onDelete: "cascade" }),
-  categoryId: bigint("category_id", { mode: "number" })
-    .notNull()
-    .references(() => categories.id, { onDelete: "cascade" }),
-  periodMonth: text("period_month").notNull(), // YYYY-MM
-  amount: bigint("amount", { mode: "number" }).notNull(),
-  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-});
+export const budgets = pgTable(
+  "budgets",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    userId: bigint("user_id", { mode: "number" })
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    categoryId: bigint("category_id", { mode: "number" })
+      .notNull()
+      .references(() => categories.id, { onDelete: "cascade" }),
+    periodMonth: text("period_month").notNull(), // YYYY-MM
+    amount: bigint("amount", { mode: "number" }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex("budgets_user_cat_period_idx").on(
+      table.userId,
+      table.categoryId,
+      table.periodMonth
+    ),
+  ]
+);
 
 // 6. Salary Profiles (Konfigurasi Gaji & Tunjangan Harian)
 export const salaryProfiles = pgTable("salary_profiles", {

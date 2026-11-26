@@ -1,6 +1,12 @@
-import { eq } from "drizzle-orm";
+import { eq, and } from "drizzle-orm";
 import { db } from "../../db/index.js";
-import { users, wallets, categories, salaryProfiles } from "../../db/schema.js";
+import {
+  users,
+  wallets,
+  categories,
+  salaryProfiles,
+  UserSettings,
+} from "../../db/schema.js";
 
 export async function getOrCreateUser(telegramUser: {
   id: number;
@@ -26,6 +32,13 @@ export async function getOrCreateUser(telegramUser: {
       firstName: telegramUser.first_name,
       username: telegramUser.username,
       timezone: "Asia/Jakarta",
+      settings: {
+        reminderAttendanceMorning: true,
+        reminderAttendanceTime: "07:30",
+        reminderDays: "all",
+        enableNightSummary: true,
+        dailySummaryTime: "21:00",
+      },
     })
     .returning();
 
@@ -45,7 +58,6 @@ export async function getOrCreateUser(telegramUser: {
     .returning();
 
   if (cashWallet) {
-    // Set dompet default ke 'Tunai'
     await db
       .update(users)
       .set({ defaultWalletId: cashWallet.id })
@@ -55,34 +67,33 @@ export async function getOrCreateUser(telegramUser: {
 
   // 4. Seed kategori default
   await db.insert(categories).values([
-    // Pengeluaran
     {
       userId: newUser.id,
       name: "Makan & Minum",
       emoji: "🍔",
       kind: "expense",
-      keywords: ["makan", "minum", "kopi", "sarapan", "siang", "malam", "jajan", "bakso", "mie", "nasi"],
+      keywords: ["makan", "minum", "kopi", "sarapan", "siang", "malam", "jajan", "bakso", "mie", "nasi", "es", "ayam"],
     },
     {
       userId: newUser.id,
       name: "Transportasi",
       emoji: "🛵",
       kind: "expense",
-      keywords: ["bensin", "parkir", "tol", "ojol", "grab", "gojek", "ongkos", "busway", "kereta"],
+      keywords: ["bensin", "parkir", "tol", "ojol", "grab", "gojek", "ongkos", "busway", "kereta", "pertalite", "pertamax"],
     },
     {
       userId: newUser.id,
       name: "Belanja",
       emoji: "🛒",
       kind: "expense",
-      keywords: ["belanja", "supermarket", "indomaret", "alfamart", "pasar", "sabun"],
+      keywords: ["belanja", "supermarket", "indomaret", "alfamart", "pasar", "sabun", "shopee", "tokopedia"],
     },
     {
       userId: newUser.id,
       name: "Tagihan",
       emoji: "💡",
       kind: "expense",
-      keywords: ["listrik", "pln", "wifi", "pulsa", "paket data", "air", "pdam", "bpjs", "sewa", "kos"],
+      keywords: ["listrik", "pln", "wifi", "pulsa", "paket data", "kuota", "air", "pdam", "bpjs", "sewa", "kos"],
     },
     {
       userId: newUser.id,
@@ -91,7 +102,6 @@ export async function getOrCreateUser(telegramUser: {
       kind: "expense",
       keywords: [],
     },
-    // Pemasukan
     {
       userId: newUser.id,
       name: "Gaji",
@@ -128,3 +138,80 @@ export async function getOrCreateUser(telegramUser: {
   return newUser;
 }
 
+/**
+ * Mengubah dompet default milik user (dipakai untuk input cepat tanpa @tag dan ongkos absen)
+ */
+export async function updateUserDefaultWallet(userId: number, walletId: number) {
+  const [wallet] = await db
+    .select()
+    .from(wallets)
+    .where(and(eq(wallets.id, walletId), eq(wallets.userId, userId)))
+    .limit(1);
+
+  if (!wallet) {
+    throw new Error("Dompet tidak ditemukan.");
+  }
+
+  const [updated] = await db
+    .update(users)
+    .set({ defaultWalletId: wallet.id, updatedAt: new Date() })
+    .where(eq(users.id, userId))
+    .returning();
+
+  return { user: updated, wallet };
+}
+
+/**
+ * Memperbarui sebagian properti settings JSONB user secara aman (merge)
+ */
+export async function updateUserSettings(userId: number, partial: Partial<UserSettings>) {
+  const [existing] = await db
+    .select({ settings: users.settings })
+    .from(users)
+    .where(eq(users.id, userId))
+    .limit(1);
+
+  const merged: UserSettings = {
+    reminderAttendanceMorning: true,
+    reminderAttendanceTime: "07:30",
+    reminderDays: "all",
+    enableNightSummary: true,
+    dailySummaryTime: "21:00",
+    ...(existing?.settings || {}),
+    ...partial,
+  };
+
+  const [updated] = await db
+    .update(users)
+    .set({ settings: merged, updatedAt: new Date() })
+    .where(eq(users.id, userId))
+    .returning();
+
+  return updated;
+}
+
+/**
+ * Menambahkan kategori baru custom milik user
+ */
+export async function createCustomCategory(
+  userId: number,
+  kind: "expense" | "income",
+  emoji: string,
+  name: string
+) {
+  const cleanName = name.trim();
+  const keyword = cleanName.toLowerCase();
+
+  const [created] = await db
+    .insert(categories)
+    .values({
+      userId,
+      kind,
+      emoji: emoji.trim() || "🏷️",
+      name: cleanName,
+      keywords: [keyword],
+    })
+    .returning();
+
+  return created;
+}

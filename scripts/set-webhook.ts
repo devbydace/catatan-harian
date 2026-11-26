@@ -1,4 +1,4 @@
-import { createBot } from "../src/bot/bot.js";
+import { createBot, BOT_COMMANDS } from "../src/bot/bot.js";
 import { env } from "../src/config/env.js";
 
 async function main() {
@@ -25,7 +25,9 @@ async function main() {
       drop_pending_updates: true,
     });
 
-    console.log("✅ Webhook Telegram BERHASIL didaftarkan!");
+    await bot.api.setMyCommands(BOT_COMMANDS);
+
+    console.log("✅ Webhook & Menu Command Telegram BERHASIL didaftarkan!");
     console.log("📋 Detail Webhook:");
     const info = await bot.api.getWebhookInfo();
     console.log(`• URL: ${info.url}`);
@@ -38,4 +40,3 @@ async function main() {
 }
 
 main();
-

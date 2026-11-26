@@ -6,6 +6,7 @@ describe("Money Parser - Format Rupiah & Input Cepat", () => {
     expect(formatRupiah(25000)).toBe("Rp25.000");
     expect(formatRupiah(1500000)).toBe("Rp1.500.000");
     expect(formatRupiah(0)).toBe("Rp0");
+    expect(formatRupiah(-50000)).toBe("-Rp50.000");
   });
 
   it("mencerna nominal dengan sufiks 'rb' atau 'k'", () => {
@@ -17,18 +18,19 @@ describe("Money Parser - Format Rupiah & Input Cepat", () => {
       walletName: undefined,
     });
 
-    const res2 = parseQuickTransaction("bensin 30k");
+    const res2 = parseQuickTransaction("bensin 30k @jago");
     expect(res2?.amount).toBe(30000);
     expect(res2?.note).toBe("bensin");
+    expect(res2?.walletName).toBe("jago");
   });
 
   it("mencerna nominal dengan sufiks 'jt' atau 'juta'", () => {
-    const res1 = parseQuickTransaction("+gaji 5jt @bca");
+    const res1 = parseQuickTransaction("+gaji 5jt @jago");
     expect(res1).toEqual({
       amount: 5000000,
       type: "income",
       note: "gaji",
-      walletName: "bca",
+      walletName: "jago",
     });
 
     const res2 = parseQuickTransaction("laptop second 3.5jt");
@@ -44,14 +46,18 @@ describe("Money Parser - Format Rupiah & Input Cepat", () => {
     expect(res?.amount).toBe(1250000);
   });
 
-  it("mencerna nominal angka murni dengan titik", () => {
-    const res = parseQuickTransaction("makan siang 25.000 @gopay");
+  it("mencerna nominal angka murni dengan titik dan awalan Rp", () => {
+    const res = parseQuickTransaction("makan siang 25.000 @ewallet");
     expect(res).toEqual({
       amount: 25000,
       type: "expense",
       note: "makan siang",
-      walletName: "gopay",
+      walletName: "ewallet",
     });
+
+    const resRp = parseQuickTransaction("parkir Rp5.000");
+    expect(resRp?.amount).toBe(5000);
+    expect(resRp?.note).toBe("parkir");
   });
 
   it("mencerna pemasukan dengan awalan '+'", () => {
@@ -61,9 +67,33 @@ describe("Money Parser - Format Rupiah & Input Cepat", () => {
     expect(res?.note).toBe("freelance landing page");
   });
 
+  it("mencerna kata kunci backdate ('kemarin', '2 hari lalu', dan 'DD/MM')", () => {
+    const yesterdayTx = parseQuickTransaction("kemarin parkir 5rb @tunai");
+    expect(yesterdayTx).toEqual({
+      amount: 5000,
+      type: "expense",
+      note: "parkir",
+      walletName: "tunai",
+      dateOffsetDays: -1,
+    });
+
+    const twoDaysTx = parseQuickTransaction("2 hari lalu kopi 18rb");
+    expect(twoDaysTx?.dateOffsetDays).toBe(-2);
+    expect(twoDaysTx?.amount).toBe(18000);
+    expect(twoDaysTx?.note).toBe("kopi");
+
+    const explicitDateTx = parseQuickTransaction("25/11 makan malam 35rb @jago", 2026);
+    expect(explicitDateTx).toEqual({
+      amount: 35000,
+      type: "expense",
+      note: "makan malam",
+      walletName: "jago",
+      customDate: "2026-11-25",
+    });
+  });
+
   it("mengabaikan teks biasa tanpa nominal uang", () => {
     const res = parseQuickTransaction("halo apa kabar");
     expect(res).toBeNull();
   });
 });
-

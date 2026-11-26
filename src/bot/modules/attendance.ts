@@ -1,7 +1,7 @@
-import { eq, and, between } from "drizzle-orm";
+import { eq, and, between, isNull, like, asc } from "drizzle-orm";
 import { db } from "../../db/index.js";
 import { attendances, transactions, categories, wallets } from "../../db/schema.js";
-import { getMonthRange } from "../../lib/date.js";
+import { getMonthRange, resolveDateToTimestamp } from "../../lib/date.js";
 
 /**
  * Mencatat atau memperbarui status kehadiran harian (berangkat / libur / izin / sakit / cuti)
@@ -12,7 +12,6 @@ export async function logAttendance(
   status: "berangkat" | "libur" | "izin" | "sakit" | "cuti",
   note?: string
 ) {
-  // Cek apakah sudah pernah absen di tanggal ini
   const existing = await db
     .select()
     .from(attendances)
@@ -46,7 +45,7 @@ export async function logAttendance(
 }
 
 /**
- * Rekap absensi bulanan untuk user
+ * Rekap absensi bulanan lengkap beserta peta status per tanggal (untuk kalender visual)
  */
 export async function getAttendanceMonthSummary(userId: number, periodMonth: string) {
   const { start, end } = getMonthRange(periodMonth);
@@ -59,8 +58,10 @@ export async function getAttendanceMonthSummary(userId: number, periodMonth: str
         eq(attendances.userId, userId),
         between(attendances.workDate, start, end)
       )
-    );
+    )
+    .orderBy(asc(attendances.workDate));
 
+  const statusByDate: Record<string, string> = {};
   const summary = {
     totalRecorded: logs.length,
     berangkat: 0,
@@ -69,9 +70,12 @@ export async function getAttendanceMonthSummary(userId: number, periodMonth: str
     sakit: 0,
     cuti: 0,
     totalTransportCost: 0,
+    statusByDate,
+    logs,
   };
 
   for (const item of logs) {
+    statusByDate[item.workDate] = item.status;
     if (item.status === "berangkat") summary.berangkat++;
     else if (item.status === "libur") summary.libur++;
     else if (item.status === "izin") summary.izin++;
@@ -87,56 +91,96 @@ export async function getAttendanceMonthSummary(userId: number, periodMonth: str
 }
 
 /**
- * Catat ongkos transportasi keberangkatan kerja dan hubungkan ke pengeluaran
+ * Catat ongkos transportasi keberangkatan kerja & cegah duplikasi transaksi di tanggal kerja yang sama
  */
 export async function logTransportCost(
   userId: number,
   workDate: string,
   costAmount: number,
-  walletId?: number
+  walletId?: number | null,
+  timezone: string = "Asia/Jakarta"
 ) {
-  // Update ongkos di tabel attendance
-  await db
-    .update(attendances)
-    .set({ transportCost: costAmount })
-    .where(and(eq(attendances.userId, userId), eq(attendances.workDate, workDate)));
+  const expectedNote = `Ongkos berangkat kerja (${workDate})`;
 
-  // Ambil kategori 'Transportasi'
-  const transportCats = await db
-    .select()
-    .from(categories)
-    .where(
-      and(
-        eq(categories.userId, userId),
-        eq(categories.kind, "expense"),
-        eq(categories.name, "Transportasi")
+  const [, transportCats, userWallets, existingTxRows] = await Promise.all([
+    db
+      .update(attendances)
+      .set({ transportCost: costAmount })
+      .where(and(eq(attendances.userId, userId), eq(attendances.workDate, workDate))),
+    db
+      .select()
+      .from(categories)
+      .where(
+        and(
+          eq(categories.userId, userId),
+          eq(categories.kind, "expense"),
+          eq(categories.name, "Transportasi")
+        )
       )
-    )
-    .limit(1);
-
-  const categoryId = transportCats[0]?.id;
-
-  // Cari dompet yang dipakai (atau default jika tidak dispesifikasikan)
-  let targetWalletId = walletId;
-  if (!targetWalletId) {
-    const userWallets = await db
+      .limit(1),
+    db
       .select()
       .from(wallets)
-      .where(and(eq(wallets.userId, userId), eq(wallets.isArchived, false)))
-      .limit(1);
-    targetWalletId = userWallets[0]?.id;
+      .where(and(eq(wallets.userId, userId), eq(wallets.isArchived, false))),
+    db
+      .select()
+      .from(transactions)
+      .where(
+        and(
+          eq(transactions.userId, userId),
+          eq(transactions.source, "attendance"),
+          like(transactions.note, `%(${workDate})%`),
+          isNull(transactions.deletedAt)
+        )
+      )
+      .limit(1),
+  ]);
+
+  const categoryId = transportCats[0]?.id ?? null;
+  const targetWallet =
+    (walletId ? userWallets.find((w) => w.id === walletId) : undefined) || userWallets[0];
+
+  if (!targetWallet) {
+    return { transaction: null, walletName: "Dompet", isUpdated: false };
   }
 
-  if (targetWalletId) {
-    await db.insert(transactions).values({
+  // Jika di hari tersebut sudah pernah tercatat ongkos absen, perbarui nominalnya (anti-duplikat)
+  if (existingTxRows[0]) {
+    const [updatedTx] = await db
+      .update(transactions)
+      .set({
+        amount: costAmount,
+        walletId: targetWallet.id,
+        categoryId,
+        note: expectedNote,
+      })
+      .where(eq(transactions.id, existingTxRows[0].id))
+      .returning();
+
+    return {
+      transaction: updatedTx || null,
+      walletName: targetWallet.name,
+      isUpdated: true,
+    };
+  }
+
+  const [createdTx] = await db
+    .insert(transactions)
+    .values({
       userId,
-      walletId: targetWalletId,
+      walletId: targetWallet.id,
       categoryId,
       type: "expense",
       amount: costAmount,
-      note: `Ongkos berangkat kerja (${workDate})`,
+      note: expectedNote,
+      occurredAt: resolveDateToTimestamp(workDate, timezone),
       source: "attendance",
-    });
-  }
-}
+    })
+    .returning();
 
+  return {
+    transaction: createdTx || null,
+    walletName: targetWallet.name,
+    isUpdated: false,
+  };
+}

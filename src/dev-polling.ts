@@ -1,4 +1,4 @@
-import { createBot } from "./bot/bot.js";
+import { createBot, BOT_COMMANDS } from "./bot/bot.js";
 import { startLocalScheduler } from "./cron/scheduler.js";
 
 async function main() {
@@ -7,6 +7,7 @@ async function main() {
 
   // Hapus webhook lama agar long polling bisa menerima pesan
   await bot.api.deleteWebhook();
+  await bot.api.setMyCommands(BOT_COMMANDS);
 
   // Jalankan background scheduler untuk pengingat otomatis (Absen, Gaji, Rekap)
   startLocalScheduler(bot);
@@ -23,4 +24,3 @@ main().catch((err) => {
   console.error("Error menjalankan bot dev:", err);
   process.exit(1);
 });
-
