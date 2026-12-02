@@ -1,6 +1,7 @@
 import { Keyboard, InlineKeyboard } from "grammy";
-import { getWalletIcon } from "../lib/format.js";
+import { getWalletIcon, formatCompactRupiah } from "../lib/format.js";
 import { shiftMonthPeriod } from "../lib/date.js";
+import { PaydayAllocationInput } from "../lib/payday-math.js";
 
 /**
  * Menu keyboard bawah yang ringkas (4 tombol dalam 2 baris — bersih di layar HP)
@@ -354,9 +355,53 @@ export function getSavingDepositAmountKeyboard(goalId: number): InlineKeyboard {
 }
 
 /**
- * Keyboard Pengaturan Template Pos Bagi Gajian
+ * Keyboard Pengaturan Pos Bagi Gajian (Fokus Mode Manual Rupiah + Kelola per Pos + Opsi Preset Persen)
  */
-export function getPaydayConfigKeyboard(hasHousehold: boolean): InlineKeyboard {
+export function getPaydayConfigKeyboard(allocations: PaydayAllocationInput[]): InlineKeyboard {
+  const kb = new InlineKeyboard();
+
+  for (const a of allocations) {
+    if (!a.id) continue;
+    const type = a.allocationType || "percent";
+    const badge =
+      type === "fixed"
+        ? formatCompactRupiah(a.fixedAmount || 0)
+        : type === "remainder"
+        ? "Sisa"
+        : `${a.percentage}%`;
+    kb.text(`✏️ ${a.emoji} ${a.name} (${badge})`, `flow:split:item:${a.id}`).row();
+  }
+
+  kb.text("➕ Tambah 1 Pos Manual", "flow:split:add")
+    .text("✏️ Ketik Semua Sekaligus", "flow:split:custom_pos")
+    .row()
+    .text("📊 Pakai Template Persen (%)", "flow:split:presets")
+    .text("🔙 Kembali", "act:gaji_hub");
+
+  return kb;
+}
+
+/**
+ * Keyboard Edit 1 Pos Gajian (Ubah Nominal/Sisa, Ganti Dompet, Kaitkan Tabungan, Hapus)
+ */
+export function getEditPaydayItemKeyboard(
+  itemId: number,
+  hasGoalLinked: boolean
+): InlineKeyboard {
+  return new InlineKeyboard()
+    .text("💵 Ubah Nominal / Sisa", `flow:split:item_amt:${itemId}`)
+    .row()
+    .text("💳 Ganti Dompet Tujuan", `flow:split:item_wal:${itemId}`)
+    .text(hasGoalLinked ? "🎯 Ubah Tabungan" : "🎯 Kaitkan Tabungan", `flow:split:item_goal:${itemId}`)
+    .row()
+    .text("🗑️ Hapus Pos Ini", `flow:split:item_del:${itemId}`)
+    .text("🔙 Daftar Pos", "flow:split:config");
+}
+
+/**
+ * Submenu Template Persen (%) Opsional
+ */
+export function getPaydayPresetKeyboard(hasHousehold: boolean): InlineKeyboard {
   const kb = new InlineKeyboard();
   if (hasHousehold) {
     kb.text("🏠 40% Kas Keluarga / 40% Pribadi / 20% Tabungan", "flow:split:preset:family_40_40_20").row();
@@ -365,9 +410,7 @@ export function getPaydayConfigKeyboard(hasHousehold: boolean): InlineKeyboard {
     .row()
     .text("🛡️ 60% Pokok / 20% Harian / 20% Tabungan", "flow:split:preset:60_20_20")
     .row()
-    .text("✏️ Atur Persentase Custom Sendiri", "flow:split:custom_pos")
-    .row()
-    .text("🔙 Kembali", "act:gaji_hub");
+    .text("🔙 Kembali ke Atur Pos", "flow:split:config");
   return kb;
 }
 

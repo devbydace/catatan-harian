@@ -7,8 +7,11 @@ import {
   categories,
   transactions,
 } from "../../db/schema.js";
+import { matchWalletByKeyword } from "./finance.js";
 import {
-  calculatePaydayBreakdown,
+  AllocationType,
+  computePaydayBreakdown,
+  ParsedManualAllocationItem,
   PaydayAllocationInput,
 } from "../../lib/payday-math.js";
 
@@ -47,14 +50,20 @@ async function loadUserContextForPayday(userId: number, householdId?: number | n
       .orderBy(asc(savingGoals.id)),
   ]);
 
-  const kasWallet = userWallets.find((w) => w.isShared) || null;
-  const bankWallet = userWallets.find((w) => !w.isShared && w.type === "bank") || userWallets[0] || null;
-  const ewallet = userWallets.find((w) => !w.isShared && w.type === "ewallet") || bankWallet;
-  const cashWallet = userWallets.find((w) => !w.isShared && w.type === "cash") || bankWallet;
+  const sortedWallets = [...userWallets].sort((a, b) => {
+    if (a.isShared !== b.isShared) return a.isShared ? 1 : -1;
+    return a.id - b.id;
+  });
+
+  const kasWallet = sortedWallets.find((w) => w.isShared) || null;
+  const bankWallet =
+    sortedWallets.find((w) => !w.isShared && w.type === "bank") || sortedWallets[0] || null;
+  const ewallet = sortedWallets.find((w) => !w.isShared && w.type === "ewallet") || bankWallet;
+  const cashWallet = sortedWallets.find((w) => !w.isShared && w.type === "cash") || bankWallet;
   const primaryGoal = goals.find((g) => g.isShared) || goals[0] || null;
 
   return {
-    userWallets,
+    userWallets: sortedWallets,
     goals,
     kasWallet,
     bankWallet,
@@ -62,6 +71,47 @@ async function loadUserContextForPayday(userId: number, householdId?: number | n
     cashWallet,
     primaryGoal,
   };
+}
+
+function resolveAutoTarget(
+  ctx: Awaited<ReturnType<typeof loadUserContextForPayday>>,
+  item: { name: string; walletHint?: string }
+): { targetWalletId: number | null; targetGoalId: number | null } {
+  const lower = item.name.toLowerCase();
+  let targetWalletId = ctx.bankWallet?.id ?? null;
+  let targetGoalId: number | null = null;
+
+  if (item.walletHint) {
+    const matched = matchWalletByKeyword(ctx.userWallets, item.walletHint);
+    if (matched) {
+      targetWalletId = matched.id;
+    }
+  } else if (
+    ctx.kasWallet &&
+    (lower.includes("kas") ||
+      lower.includes("keluarga") ||
+      lower.includes("makan") ||
+      lower.includes("kos") ||
+      lower.includes("bersama"))
+  ) {
+    targetWalletId = ctx.kasWallet.id;
+  } else if (lower.includes("tunai") || lower.includes("cash") || lower.includes("pegang")) {
+    targetWalletId = ctx.cashWallet?.id ?? targetWalletId;
+  } else if (
+    lower.includes("ewallet") ||
+    lower.includes("jajan") ||
+    lower.includes("harian") ||
+    lower.includes("gopay") ||
+    lower.includes("ovo") ||
+    lower.includes("dana")
+  ) {
+    targetWalletId = ctx.ewallet?.id ?? targetWalletId;
+  } else if (lower.includes("tabung") || lower.includes("darurat") || lower.includes("simpan")) {
+    targetGoalId = ctx.primaryGoal?.id ?? null;
+    targetWalletId = ctx.primaryGoal?.walletId ?? ctx.bankWallet?.id ?? targetWalletId;
+  }
+
+  return { targetWalletId, targetGoalId };
 }
 
 /**
@@ -94,11 +144,15 @@ export async function getOrInitPaydayAllocations(
   return rows.map((r) => {
     const w = r.targetWalletId ? walletMap.get(r.targetWalletId) : undefined;
     const g = r.targetGoalId ? goalMap.get(r.targetGoalId) : undefined;
+    const allocationType = (r.allocationType || "percent") as AllocationType;
+
     return {
       id: r.id,
       name: r.name,
       emoji: r.emoji,
+      allocationType,
       percentage: r.percentage,
+      fixedAmount: r.fixedAmount,
       targetWalletId: r.targetWalletId,
       targetGoalId: r.targetGoalId,
       walletName: w?.name,
@@ -109,7 +163,7 @@ export async function getOrInitPaydayAllocations(
 }
 
 /**
- * Menerapkan preset pembagian gaji (40/40/20 Keluarga, 50/30/20, atau 60/20/20)
+ * Menerapkan preset pembagian gaji persentase (40/40/20 Keluarga, 50/30/20, atau 60/20/20)
  */
 export async function applyPaydayPreset(
   userId: number,
@@ -175,7 +229,6 @@ export async function applyPaydayPreset(
       },
     ];
   } else {
-    // 50 / 30 / 20
     items = [
       {
         name: ctx.kasWallet ? "Kas Keluarga" : "Kebutuhan Pokok",
@@ -207,7 +260,9 @@ export async function applyPaydayPreset(
       userId,
       name: item.name,
       emoji: item.emoji,
+      allocationType: "percent",
       percentage: item.percentage,
+      fixedAmount: 0,
       targetWalletId: item.targetWalletId,
       targetGoalId: item.targetGoalId,
       sortOrder: idx,
@@ -218,50 +273,24 @@ export async function applyPaydayPreset(
 }
 
 /**
- * Menyimpan aturan pos bagi gaji custom dari teks user (otomatis memetakan dompet & target tabungan)
+ * Menyimpan seluruh pos bagi gaji manual (nominal Rupiah tetap / sisa) sekaligus
  */
-export async function saveCustomPaydayAllocations(
+export async function saveManualPaydayAllocations(
   userId: number,
   householdId: number | null,
-  items: Array<{ name: string; emoji: string; percentage: number }>
+  items: ParsedManualAllocationItem[]
 ) {
   const ctx = await loadUserContextForPayday(userId, householdId);
 
   const mapped = items.map((item, idx) => {
-    const lower = item.name.toLowerCase();
-    let targetWalletId = ctx.bankWallet?.id ?? null;
-    let targetGoalId: number | null = null;
-
-    if (
-      ctx.kasWallet &&
-      (lower.includes("kas") ||
-        lower.includes("keluarga") ||
-        lower.includes("makan") ||
-        lower.includes("kos") ||
-        lower.includes("bersama"))
-    ) {
-      targetWalletId = ctx.kasWallet.id;
-    } else if (lower.includes("tunai") || lower.includes("cash")) {
-      targetWalletId = ctx.cashWallet?.id ?? targetWalletId;
-    } else if (
-      lower.includes("ewallet") ||
-      lower.includes("jajan") ||
-      lower.includes("harian") ||
-      lower.includes("gopay") ||
-      lower.includes("ovo") ||
-      lower.includes("dana")
-    ) {
-      targetWalletId = ctx.ewallet?.id ?? targetWalletId;
-    } else if (lower.includes("tabung") || lower.includes("darurat") || lower.includes("simpan")) {
-      targetGoalId = ctx.primaryGoal?.id ?? null;
-      targetWalletId = ctx.primaryGoal?.walletId ?? ctx.bankWallet?.id ?? targetWalletId;
-    }
-
+    const { targetWalletId, targetGoalId } = resolveAutoTarget(ctx, item);
     return {
       userId,
       name: item.name,
       emoji: item.emoji,
-      percentage: item.percentage,
+      allocationType: item.allocationType,
+      percentage: 0,
+      fixedAmount: item.allocationType === "fixed" ? item.fixedAmount : 0,
       targetWalletId,
       targetGoalId,
       sortOrder: idx,
@@ -275,15 +304,109 @@ export async function saveCustomPaydayAllocations(
 }
 
 /**
+ * Menambahkan 1 pos manual baru ke daftar pos gajian user.
+ * Jika pos yang ada sebelumnya masih mode persen, daftar dikonversi ke manual (hanya berisi pos baru ini bila ingin mulai bersih, atau ditambahkan jika sudah mode manual).
+ */
+export async function addManualPaydayAllocation(
+  userId: number,
+  householdId: number | null,
+  item: ParsedManualAllocationItem
+) {
+  const [ctx, existingRows] = await Promise.all([
+    loadUserContextForPayday(userId, householdId),
+    db
+      .select()
+      .from(paydayAllocations)
+      .where(eq(paydayAllocations.userId, userId))
+      .orderBy(asc(paydayAllocations.sortOrder), asc(paydayAllocations.id)),
+  ]);
+
+  const hasPercentRows = existingRows.some(
+    (r) => (r.allocationType || "percent") === "percent"
+  );
+
+  // Jika user beralih dari mode persen ke tambah pos manual pertama, bersihkan pos persen lama agar tidak campur
+  if (hasPercentRows) {
+    await db.delete(paydayAllocations).where(eq(paydayAllocations.userId, userId));
+  } else if (item.allocationType === "remainder") {
+    // Jika sudah ada pos remainder lain, ubah yang lama menjadi fixed=0 atau tolak duplikat remainder
+    const existingRemainder = existingRows.find((r) => r.allocationType === "remainder");
+    if (existingRemainder) {
+      throw new Error(
+        `Sudah ada pos penampung sisa ("${existingRemainder.name}"). Ubah pos tersebut atau masukkan nominal tetap.`
+      );
+    }
+  }
+
+  const nextSort = hasPercentRows
+    ? 0
+    : (existingRows[existingRows.length - 1]?.sortOrder ?? -1) + 1;
+  const { targetWalletId, targetGoalId } = resolveAutoTarget(ctx, item);
+
+  const [created] = await db
+    .insert(paydayAllocations)
+    .values({
+      userId,
+      name: item.name,
+      emoji: item.emoji,
+      allocationType: item.allocationType,
+      percentage: 0,
+      fixedAmount: item.allocationType === "fixed" ? item.fixedAmount : 0,
+      targetWalletId,
+      targetGoalId,
+      sortOrder: nextSort,
+    })
+    .returning();
+
+  return created || null;
+}
+
+/**
+ * Memperbarui 1 item pos gajian (nominal, tipe sisa, dompet tujuan, atau target tabungan)
+ */
+export async function updatePaydayAllocationItem(
+  userId: number,
+  allocationId: number,
+  updates: {
+    name?: string;
+    allocationType?: AllocationType;
+    fixedAmount?: number;
+    percentage?: number;
+    targetWalletId?: number | null;
+    targetGoalId?: number | null;
+  }
+) {
+  const [updated] = await db
+    .update(paydayAllocations)
+    .set(updates)
+    .where(and(eq(paydayAllocations.id, allocationId), eq(paydayAllocations.userId, userId)))
+    .returning();
+  return updated || null;
+}
+
+/**
+ * Menghapus 1 item pos gajian milik user
+ */
+export async function deletePaydayAllocationItem(userId: number, allocationId: number) {
+  const [deleted] = await db
+    .delete(paydayAllocations)
+    .where(and(eq(paydayAllocations.id, allocationId), eq(paydayAllocations.userId, userId)))
+    .returning();
+  return deleted || null;
+}
+
+/**
  * Eksekusi 1-Tap Terima & Bagi Gaji:
- * - Membagi total gaji ke dompet masing-masing (termasuk patungan langsung ke Kas Keluarga bila ada pos Kas)
+ * - Membagi total gaji sesuai pos manual (fixed / sisa) atau persen ke masing-masing dompet
+ * - Jika masih ada sisa gaji yang belum dialokasikan ke pos manapun, otomatis dimasukkan ke Bank/dompet default
  * - Otomatis menambah progres Target Tabungan pada pos yang terhubung ke savingGoals
  */
 export async function executePaydaySplit(
   userId: number,
   householdId: number | null,
   totalSalary: number,
-  periodMonth: string
+  periodMonth: string,
+  defaultPersonalWalletId?: number | null
 ) {
   const [allocations, ctx, gajiCats] = await Promise.all([
     getOrInitPaydayAllocations(userId, householdId),
@@ -301,22 +424,34 @@ export async function executePaydaySplit(
       .limit(1),
   ]);
 
-  const breakdown = calculatePaydayBreakdown(totalSalary, allocations);
+  const summary = computePaydayBreakdown(totalSalary, allocations);
   const gajiCatId = gajiCats[0]?.id ?? null;
-  const fallbackWalletId = ctx.bankWallet?.id ?? ctx.userWallets[0]?.id;
 
-  if (!fallbackWalletId) {
+  const defaultPersonal =
+    (defaultPersonalWalletId
+      ? ctx.userWallets.find((w) => w.id === defaultPersonalWalletId && !w.isShared)
+      : undefined) ||
+    ctx.bankWallet ||
+    ctx.userWallets[0];
+
+  if (!defaultPersonal) {
     throw new Error("Dompet aktif tidak ditemukan.");
   }
 
   const createdTxIds: number[] = [];
   let kasContributionAmount = 0;
 
-  for (const item of breakdown) {
+  for (const item of summary.items) {
     if (item.amount <= 0) continue;
 
-    const targetWalletId = item.targetWalletId || fallbackWalletId;
+    const targetWalletId = item.targetWalletId || defaultPersonal.id;
     const isSharedWallet = Boolean(item.isSharedWallet && householdId);
+    const noteDetail =
+      item.allocationType === "percent"
+        ? `${item.name} ${item.percentage}%`
+        : item.allocationType === "remainder"
+        ? `${item.name} - Sisa`
+        : item.name;
 
     const [tx] = await db
       .insert(transactions)
@@ -328,7 +463,7 @@ export async function executePaydaySplit(
         categoryId: gajiCatId,
         type: "income",
         amount: item.amount,
-        note: `Gaji ${periodMonth} (${item.name} ${item.percentage}%)`,
+        note: `Gaji ${periodMonth} (${noteDetail})`,
         source: "salary_split",
       })
       .returning();
@@ -336,7 +471,6 @@ export async function executePaydaySplit(
     if (tx) createdTxIds.push(tx.id);
     if (isSharedWallet) kasContributionAmount += item.amount;
 
-    // Jika pos ini terhubung ke Target Tabungan, otomatis tambah progresnya
     if (item.targetGoalId) {
       const [g] = await db
         .select()
@@ -352,10 +486,39 @@ export async function executePaydaySplit(
     }
   }
 
+  // Jika mode manual menyisakan dana yang belum masuk pos manapun, masukkan ke dompet default pribadi (Bank)
+  let unallocatedAmount = 0;
+  let unallocatedWalletName: string | undefined;
+
+  if (summary.unallocatedRemainder > 0) {
+    unallocatedAmount = summary.unallocatedRemainder;
+    unallocatedWalletName = defaultPersonal.name;
+    const [tx] = await db
+      .insert(transactions)
+      .values({
+        userId,
+        householdId: null,
+        isShared: false,
+        walletId: defaultPersonal.id,
+        categoryId: gajiCatId,
+        type: "income",
+        amount: unallocatedAmount,
+        note: `Gaji ${periodMonth} (Sisa Gaji)`,
+        source: "salary_split",
+      })
+      .returning();
+
+    if (tx) createdTxIds.push(tx.id);
+  }
+
   return {
     totalSalary,
     periodMonth,
-    breakdown,
+    mode: summary.mode,
+    breakdown: summary.items,
+    unallocatedAmount,
+    unallocatedWalletName,
+    exceedsSalary: summary.exceedsSalary,
     createdTxIds,
     kasContributionAmount,
   };

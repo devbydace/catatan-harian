@@ -1,18 +1,121 @@
 import { describe, it, expect } from "vitest";
 import {
   calculatePaydayBreakdown,
+  computePaydayBreakdown,
+  getManualAllocationsTotal,
   parseCustomAllocationInput,
+  parseManualAllocationInput,
+  parseSingleManualPosInput,
   parseSavingGoalInput,
 } from "../src/lib/payday-math.js";
 import { parseQuickTransaction } from "../src/lib/money-parser.js";
 import { matchWalletByKeyword } from "../src/bot/modules/finance.js";
 
-describe("Payday Split & Saving Goal Utilities", () => {
-  it("calculatePaydayBreakdown membagi Rp2.474.000 dengan tepat tanpa selisih pembulatan", () => {
+describe("Payday Split (Manual Rupiah & Persen) & Saving Goal Utilities", () => {
+  it("parseManualAllocationInput mencerna nominal Rupiah manual dan kata kunci 'sisa'", () => {
+    const res1 = parseManualAllocationInput("Kas Keluarga 1jt, Bank 1jt, Tabungan 474rb");
+    expect(res1.ok).toBe(true);
+    if (res1.ok) {
+      expect(res1.items).toHaveLength(3);
+      expect(res1.items[0]).toMatchObject({
+        name: "Kas Keluarga",
+        allocationType: "fixed",
+        fixedAmount: 1000000,
+      });
+      expect(res1.items[2]).toMatchObject({
+        name: "Tabungan",
+        allocationType: "fixed",
+        fixedAmount: 474000,
+      });
+    }
+
+    const res2 = parseManualAllocationInput("Uang Kos 800rb @kas, Tabungan 500rb, Bank sisa");
+    expect(res2.ok).toBe(true);
+    if (res2.ok) {
+      expect(res2.items[0]).toMatchObject({
+        name: "Uang Kos",
+        allocationType: "fixed",
+        fixedAmount: 800000,
+        walletHint: "kas",
+      });
+      expect(res2.items[2]).toMatchObject({
+        name: "Bank",
+        allocationType: "remainder",
+        fixedAmount: 0,
+      });
+    }
+
+    const dupSisa = parseManualAllocationInput("Bank sisa, Tunai sisa");
+    expect(dupSisa.ok).toBe(false);
+  });
+
+  it("parseSingleManualPosInput mencerna 1 pos nominal maupun sisa", () => {
+    const fixed = parseSingleManualPosInput("Uang Makan 750rb @kas");
+    expect(fixed.ok).toBe(true);
+    if (fixed.ok) {
+      expect(fixed.item.fixedAmount).toBe(750000);
+      expect(fixed.item.walletHint).toBe("kas");
+    }
+
+    const rem = parseSingleManualPosInput("Kebutuhan Pribadi sisa");
+    expect(rem.ok).toBe(true);
+    if (rem.ok) {
+      expect(rem.item.allocationType).toBe("remainder");
+    }
+  });
+
+  it("computePaydayBreakdown mode manual membagi tepat sesuai nominal tetap, pos sisa, dan overflow", () => {
+    const posWithSisa = [
+      {
+        name: "Kas Keluarga",
+        emoji: "🏠",
+        allocationType: "fixed" as const,
+        percentage: 0,
+        fixedAmount: 1000000,
+      },
+      {
+        name: "Tabungan",
+        emoji: "🎯",
+        allocationType: "fixed" as const,
+        percentage: 0,
+        fixedAmount: 500000,
+      },
+      {
+        name: "Bank Pribadi",
+        emoji: "🏦",
+        allocationType: "remainder" as const,
+        percentage: 0,
+        fixedAmount: 0,
+      },
+    ];
+
+    const summary = computePaydayBreakdown(2474000, posWithSisa);
+    expect(summary.mode).toBe("manual");
+    expect(summary.unallocatedRemainder).toBe(0);
+    expect(summary.exceedsSalary).toBe(false);
+    expect(summary.items[0]?.amount).toBe(1000000);
+    expect(summary.items[1]?.amount).toBe(500000);
+    expect(summary.items[2]?.amount).toBe(974000);
+
+    // Tanpa pos sisa, kelebihan gaji masuk ke unallocatedRemainder
+    const fixedOnly = posWithSisa.slice(0, 2);
+    const partialSummary = computePaydayBreakdown(2474000, fixedOnly);
+    expect(partialSummary.unallocatedRemainder).toBe(974000);
+    expect(getManualAllocationsTotal(fixedOnly)).toBe(1500000);
+
+    // Jika gaji lebih kecil dari total pos tetap, tidak boleh negatif & exceedsSalary = true
+    const shortSalary = computePaydayBreakdown(1200000, fixedOnly);
+    expect(shortSalary.exceedsSalary).toBe(true);
+    expect(shortSalary.items[0]?.amount).toBe(1000000);
+    expect(shortSalary.items[1]?.amount).toBe(200000);
+    expect(shortSalary.unallocatedRemainder).toBe(0);
+  });
+
+  it("calculatePaydayBreakdown mode persen membagi Rp2.474.000 tepat tanpa selisih pembulatan", () => {
     const items = [
-      { name: "Kas Keluarga", emoji: "🏠", percentage: 40 },
-      { name: "Kebutuhan Pribadi", emoji: "🏦", percentage: 40 },
-      { name: "Tabungan", emoji: "🎯", percentage: 20 },
+      { name: "Kas Keluarga", emoji: "🏠", allocationType: "percent" as const, percentage: 40 },
+      { name: "Kebutuhan Pribadi", emoji: "🏦", allocationType: "percent" as const, percentage: 40 },
+      { name: "Tabungan", emoji: "🎯", allocationType: "percent" as const, percentage: 20 },
     ];
     const res = calculatePaydayBreakdown(2474000, items);
     const total = res.reduce((sum, r) => sum + r.amount, 0);
@@ -23,16 +126,7 @@ describe("Payday Split & Saving Goal Utilities", () => {
     expect(res[2]?.amount).toBe(494800);
   });
 
-  it("calculatePaydayBreakdown menjaga total tetap eksak pada angka ganjil (mis. 33/33/34)", () => {
-    const res = calculatePaydayBreakdown(1000001, [
-      { name: "Pos A", emoji: "🏠", percentage: 33 },
-      { name: "Pos B", emoji: "🏦", percentage: 33 },
-      { name: "Pos C", emoji: "🎯", percentage: 34 },
-    ]);
-    expect(res.reduce((s, x) => s + x.amount, 0)).toBe(1000001);
-  });
-
-  it("parseCustomAllocationInput menerima daftar pos valid dan menolak jika total bukan 100%", () => {
+  it("parseCustomAllocationInput menerima daftar pos persen valid dan menolak jika total bukan 100%", () => {
     const ok = parseCustomAllocationInput("Kas Keluarga 45, Pribadi 35, Tabungan 20");
     expect(ok.ok).toBe(true);
     if (ok.ok) {

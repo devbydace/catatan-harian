@@ -211,7 +211,7 @@ export const savingGoals = pgTable("saving_goals", {
   updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 });
 
-// 9. Payday Allocations (Aturan Pembagian Pos Gajian Masing-Masing)
+// 9. Payday Allocations (Aturan Pembagian Pos Gajian Masing-Masing: Persen atau Manual Rupiah)
 export const paydayAllocations = pgTable("payday_allocations", {
   id: bigserial("id", { mode: "number" }).primaryKey(),
   userId: bigint("user_id", { mode: "number" })
@@ -219,7 +219,9 @@ export const paydayAllocations = pgTable("payday_allocations", {
     .references(() => users.id, { onDelete: "cascade" }),
   name: text("name").notNull(),
   emoji: text("emoji").notNull().default("📌"),
-  percentage: integer("percentage").notNull(), // 1 - 100
+  allocationType: text("allocation_type").notNull().default("percent"), // "percent" | "fixed" | "remainder"
+  percentage: integer("percentage").notNull().default(0), // 0 - 100 (untuk mode persen)
+  fixedAmount: bigint("fixed_amount", { mode: "number" }).notNull().default(0), // Nominal Rupiah (untuk mode manual)
   targetWalletId: bigint("target_wallet_id", { mode: "number" }).references(() => wallets.id, {
     onDelete: "set null",
   }),

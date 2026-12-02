@@ -33,7 +33,10 @@ import {
 import {
   getOrInitPaydayAllocations,
   applyPaydayPreset,
-  saveCustomPaydayAllocations,
+  saveManualPaydayAllocations,
+  addManualPaydayAllocation,
+  updatePaydayAllocationItem,
+  deletePaydayAllocationItem,
   executePaydaySplit,
   PaydayPresetKey,
 } from "./modules/payday.js";
@@ -58,6 +61,8 @@ import {
   getSavingGoalsKeyboard,
   getSavingDepositAmountKeyboard,
   getPaydayConfigKeyboard,
+  getEditPaydayItemKeyboard,
+  getPaydayPresetKeyboard,
   getTransactionActionKeyboard,
   getRecentTransactionsKeyboard,
   getMonthNavigationKeyboard,
@@ -106,8 +111,10 @@ import {
 } from "./modules/budget.js";
 import { parseQuickTransaction, formatRupiah } from "../lib/money-parser.js";
 import {
-  calculatePaydayBreakdown,
-  parseCustomAllocationInput,
+  computePaydayBreakdown,
+  getManualAllocationsTotal,
+  parseManualAllocationInput,
+  parseSingleManualPosInput,
   parseSavingGoalInput,
 } from "../lib/payday-math.js";
 import {
@@ -376,6 +383,96 @@ async function buildKeluargaView(
   return { html, kb: getFamilyOverviewKeyboard(targetMonth) };
 }
 
+function formatPosBadge(item: {
+  allocationType?: string;
+  percentage: number;
+  fixedAmount?: number;
+}): string {
+  if (item.allocationType === "fixed") {
+    return formatRupiah(item.fixedAmount || 0);
+  }
+  if (item.allocationType === "remainder") {
+    return "Sisa gaji";
+  }
+  return `${item.percentage}%`;
+}
+
+async function buildPaydayConfigView(user: {
+  id: number;
+  householdId?: number | null;
+}) {
+  const allocations = await getOrInitPaydayAllocations(user.id, user.householdId);
+  const manualTotal = getManualAllocationsTotal(allocations);
+  const hasManual = allocations.some(
+    (a) => a.allocationType === "fixed" || a.allocationType === "remainder"
+  );
+
+  let html = `🎛️ <b>ATUR POS PEMBAGIAN GAJIAN</b>\n\n`;
+  if (allocations.length === 0) {
+    html += `<i>Belum ada pos. Tap tombol di bawah untuk membuat pos nominal manual.</i>\n`;
+  } else {
+    allocations.forEach((a, idx) => {
+      const dest = a.walletName ? ` → ${escapeHtml(a.walletName)}` : "";
+      const goalTag = a.goalName ? ` + ${escapeHtml(a.goalName)}` : "";
+      html += `${idx + 1}. ${a.emoji} <b>${escapeHtml(a.name)}</b> (<b>${formatPosBadge(a)}</b>)${dest}${goalTag}\n`;
+    });
+    if (hasManual && manualTotal > 0) {
+      html += `\n💵 <b>Total Nominal Pos Tetap:</b> ${formatRupiah(manualTotal)}\n`;
+    }
+  }
+  html += `\n<i>Klik salah satu pos di bawah untuk ubah nominal/dompet, atau atur pos manual baru:</i>`;
+
+  return { html, kb: getPaydayConfigKeyboard(allocations) };
+}
+
+async function buildPaydayPreviewView(
+  user: {
+    id: number;
+    timezone: string;
+    householdId?: number | null;
+  },
+  amount: number,
+  periodMonth: string
+) {
+  const allocations = await getOrInitPaydayAllocations(user.id, user.householdId);
+  const summary = computePaydayBreakdown(amount, allocations);
+
+  let html = `💸 <b>SIMULASI BAGI GAJIAN (${formatPeriodLabel(periodMonth)})</b>\n`;
+  html += `Total Gaji: <b>${formatRupiah(amount)}</b>\n\n`;
+
+  summary.items.forEach((item, idx) => {
+    const dest = item.walletName ? ` → ${escapeHtml(item.walletName)}` : "";
+    const goalTag = item.goalName ? ` + ${escapeHtml(item.goalName)}` : "";
+    const labelSuffix =
+      item.allocationType === "percent"
+        ? ` (${item.percentage}%)`
+        : item.allocationType === "remainder"
+        ? ` (Sisa)`
+        : "";
+    html += `${idx + 1}. ${item.emoji} <b>${escapeHtml(item.name)}</b>${labelSuffix}${dest}${goalTag}: <b>${formatRupiah(item.amount)}</b>\n`;
+  });
+
+  if (summary.unallocatedRemainder > 0) {
+    html += `• 🏦 <b>Sisa Gaji</b> → Bank/Default: <b>${formatRupiah(summary.unallocatedRemainder)}</b>\n`;
+  }
+
+  if (summary.exceedsSalary) {
+    html += `\n⚠️ <i>Total pos tetap (${formatRupiah(summary.requestedFixedTotal)}) melebihi gaji (${formatRupiah(amount)}). Sebagian pos disesuaikan di simulasi ini.</i>\n`;
+  }
+
+  html += `\n<i>Klik tombol di bawah untuk langsung memasukkan gaji ke tiap dompet &amp; tabungan:</i>`;
+
+  const kb = new InlineKeyboard()
+    .text("✅ Terapkan Pembagian Sekarang", `flow:split:exec:${amount}:${periodMonth}`)
+    .row()
+    .text("✏️ Ganti Nominal Gaji", "flow:split:custom_amt")
+    .text("🎛️ Ubah Pos Manual", "flow:split:config")
+    .row()
+    .text("🔙 Batal", "act:gaji_hub");
+
+  return { html, kb };
+}
+
 async function buildGajiTabunganHubView(user: {
   id: number;
   timezone: string;
@@ -388,6 +485,10 @@ async function buildGajiTabunganHubView(user: {
     getSavingGoalsForUser(user.id, user.householdId),
   ]);
 
+  const manualTotal = getManualAllocationsTotal(allocations);
+  const targetSalaryForPreview =
+    est.netEstimatedSalary > 0 ? est.netEstimatedSalary : manualTotal;
+
   let html =
     `💰 <b>GAJI, BAGI POS &amp; TABUNGAN</b>\n` +
     `📅 Periode: <b>${formatPeriodLabel(currentMonth)}</b>\n\n` +
@@ -396,13 +497,29 @@ async function buildGajiTabunganHubView(user: {
       est.daysUntilPayday === 0 ? "Hari ini! 🎉" : `H-${est.daysUntilPayday}`
     })\n\n`;
 
-  html += `🎛️ <b>Aturan Bagi Gajian Aktif:</b>\n`;
-  const preview = calculatePaydayBreakdown(est.netEstimatedSalary, allocations);
-  for (const item of preview) {
+  html += `🎛️ <b>Pos Bagi Gajian Aktif:</b>\n`;
+  const summary = computePaydayBreakdown(targetSalaryForPreview, allocations);
+  for (const item of summary.items) {
     const dest = item.walletName ? ` → ${escapeHtml(item.walletName)}` : "";
     const goalTag = item.goalName ? ` + ${escapeHtml(item.goalName)}` : "";
-    const amtStr = est.netEstimatedSalary > 0 ? `: <b>${formatRupiah(item.amount)}</b>` : "";
-    html += `• ${item.emoji} ${escapeHtml(item.name)} (<b>${item.percentage}%</b>)${dest}${goalTag}${amtStr}\n`;
+    if (item.allocationType === "fixed") {
+      const amtLabel =
+        targetSalaryForPreview > 0 && item.amount !== item.fixedAmount
+          ? `<b>${formatRupiah(item.amount)}</b> <i>(target ${formatCompactRupiah(item.fixedAmount)})</i>`
+          : `<b>${formatRupiah(item.fixedAmount)}</b>`;
+      html += `• ${item.emoji} ${escapeHtml(item.name)}${dest}${goalTag}: ${amtLabel}\n`;
+    } else if (item.allocationType === "remainder") {
+      const amtLabel =
+        targetSalaryForPreview > 0 ? `: <b>${formatRupiah(item.amount)}</b>` : "";
+      html += `• ${item.emoji} ${escapeHtml(item.name)} (<i>Sisa gaji</i>)${dest}${goalTag}${amtLabel}\n`;
+    } else {
+      const amtLabel =
+        targetSalaryForPreview > 0 ? `: <b>${formatRupiah(item.amount)}</b>` : "";
+      html += `• ${item.emoji} ${escapeHtml(item.name)} (<b>${item.percentage}%</b>)${dest}${goalTag}${amtLabel}\n`;
+    }
+  }
+  if (summary.unallocatedRemainder > 0) {
+    html += `• 🏦 Sisa Gaji → Bank/Default: <b>${formatRupiah(summary.unallocatedRemainder)}</b>\n`;
   }
 
   html += `\n🎯 <b>Target Tabungan (${goalsRes.goals.length} aktif):</b> ${formatRupiah(goalsRes.totalSaved)}`;
@@ -413,7 +530,7 @@ async function buildGajiTabunganHubView(user: {
 
   return {
     html,
-    kb: getGajiTabunganHubKeyboard(est.netEstimatedSalary, currentMonth),
+    kb: getGajiTabunganHubKeyboard(targetSalaryForPreview, currentMonth),
   };
 }
 
@@ -1298,20 +1415,81 @@ export function createBot() {
       return;
     }
 
-    // 2G. Atur Persentase Pos Gajian Custom: [SPLIT_POS]
+    // 2G. Atur Semua Pos Gajian Manual Sekaligus: [SPLIT_POS]
     if (replyTo.includes("[SPLIT_POS]")) {
-      const parsedPos = parseCustomAllocationInput(text);
+      const parsedPos = parseManualAllocationInput(text);
       if (!parsedPos.ok) {
         await ctx.reply(
-          `❌ ${escapeHtml(parsedPos.error)}\n\nContoh benar:\n<code>Kas Keluarga 40, Pribadi 40, Tabungan 20</code>`,
+          `❌ ${escapeHtml(parsedPos.error)}\n\nContoh benar:\n<code>Kas Keluarga 1jt, Tabungan 500rb, Bank sisa</code>`,
           { parse_mode: "HTML" }
         );
         return;
       }
 
-      await saveCustomPaydayAllocations(user.id, user.householdId ?? null, parsedPos.items);
-      const { html, kb } = await buildGajiTabunganHubView(user);
-      await ctx.reply(`✅ <b>Aturan Pos Gajian Custom Disimpan!</b>\n\n${html}`, {
+      await saveManualPaydayAllocations(user.id, user.householdId ?? null, parsedPos.items);
+      const { html, kb } = await buildPaydayConfigView(user);
+      await ctx.reply(`✅ <b>Pos Gajian Manual Berhasil Disimpan!</b>\n\n${html}`, {
+        parse_mode: "HTML",
+        reply_markup: kb,
+      });
+      return;
+    }
+
+    // 2G-2. Tambah 1 Pos Gajian Manual Baru: [SPLIT_ADD]
+    if (replyTo.includes("[SPLIT_ADD]")) {
+      const parsedOne = parseSingleManualPosInput(text);
+      if (!parsedOne.ok) {
+        await ctx.reply(
+          `❌ ${escapeHtml(parsedOne.error)}\n\nContoh: <code>Uang Kos 800rb @kas</code> atau <code>Tabungan 500rb</code>`,
+          { parse_mode: "HTML" }
+        );
+        return;
+      }
+
+      try {
+        await addManualPaydayAllocation(user.id, user.householdId ?? null, parsedOne.item);
+        const { html, kb } = await buildPaydayConfigView(user);
+        await ctx.reply(
+          `✅ <b>Pos "${escapeHtml(parsedOne.item.name)}" Ditambahkan!</b>\n\n${html}`,
+          { parse_mode: "HTML", reply_markup: kb }
+        );
+      } catch (err: any) {
+        await ctx.reply(`❌ ${escapeHtml(err?.message || "Gagal menambah pos.")}`, {
+          parse_mode: "HTML",
+        });
+      }
+      return;
+    }
+
+    // 2G-3. Ubah Nominal / Sisa untuk 1 Pos Gajian: [SPLIT_ITEM_AMT:id]
+    if (replyTo.includes("[SPLIT_ITEM_AMT:")) {
+      const match = replyTo.match(/\[SPLIT_ITEM_AMT:(\d+)\]/);
+      const itemId = parseInt(match?.[1] || "0", 10);
+
+      if (/^sisa$/i.test(text)) {
+        await updatePaydayAllocationItem(user.id, itemId, {
+          allocationType: "remainder",
+          fixedAmount: 0,
+          percentage: 0,
+        });
+      } else {
+        const parsed = parseQuickTransaction(`pos ${text}`);
+        if (!parsed || parsed.amount <= 0 || !itemId) {
+          await ctx.reply(
+            "❌ Nominal tidak valid. Contoh: <code>1jt</code>, <code>474rb</code>, atau ketik <code>sisa</code>.",
+            { parse_mode: "HTML" }
+          );
+          return;
+        }
+        await updatePaydayAllocationItem(user.id, itemId, {
+          allocationType: "fixed",
+          fixedAmount: parsed.amount,
+          percentage: 0,
+        });
+      }
+
+      const { html, kb } = await buildPaydayConfigView(user);
+      await ctx.reply(`✅ <b>Nominal Pos Diperbarui!</b>\n\n${html}`, {
         parse_mode: "HTML",
         reply_markup: kb,
       });
@@ -1329,23 +1507,7 @@ export function createBot() {
       }
 
       const periodMonth = getCurrentMonthPeriod(user.timezone);
-      const allocations = await getOrInitPaydayAllocations(user.id, user.householdId);
-      const breakdown = calculatePaydayBreakdown(parsed.amount, allocations);
-
-      let html = `💸 <b>SIMULASI BAGI GAJIAN (${formatPeriodLabel(periodMonth)})</b>\n`;
-      html += `Total Gaji: <b>${formatRupiah(parsed.amount)}</b>\n\n`;
-      breakdown.forEach((item, idx) => {
-        const dest = item.walletName ? ` → ${escapeHtml(item.walletName)}` : "";
-        const goalTag = item.goalName ? ` + ${escapeHtml(item.goalName)}` : "";
-        html += `${idx + 1}. ${item.emoji} <b>${escapeHtml(item.name)}</b> (${item.percentage}%)${dest}${goalTag}: <b>${formatRupiah(item.amount)}</b>\n`;
-      });
-
-      const kb = new InlineKeyboard()
-        .text("✅ Terapkan Pembagian Sekarang", `flow:split:exec:${parsed.amount}:${periodMonth}`)
-        .row()
-        .text("🎛️ Ubah Pos (%)", "flow:split:config")
-        .text("🔙 Batal", "act:gaji_hub");
-
+      const { html, kb } = await buildPaydayPreviewView(user, parsed.amount, periodMonth);
       await ctx.reply(html, { parse_mode: "HTML", reply_markup: kb });
       return;
     }
@@ -2423,15 +2585,22 @@ export function createBot() {
     }
 
     // -------------------------------------------------------------------------
-    // E. PEMBAGIAN POS GAJIAN OTOMATIS (flow:split:*)
+    // E. PEMBAGIAN POS GAJIAN OTOMATIS & MANUAL (flow:split:*)
     // -------------------------------------------------------------------------
 
     if (data === "flow:split:config") {
       await safeAnswerCallback(ctx);
+      const { html, kb } = await buildPaydayConfigView(user);
+      await safeEditMessageHtml(ctx, html, kb);
+      return;
+    }
+
+    if (data === "flow:split:presets") {
+      await safeAnswerCallback(ctx);
       await safeEditMessageHtml(
         ctx,
-        "🎛️ <b>ATUR POS PEMBAGIAN GAJIAN</b>\n\nPilih template cepat di bawah atau buat pembagian persentase custom sendiri:",
-        getPaydayConfigKeyboard(Boolean(user.householdId))
+        "📊 <b>TEMPLATE POS PERSEN (%)</b>\n\nJika ingin beralih ke pembagian berbasis persentase otomatis, pilih template:",
+        getPaydayPresetKeyboard(Boolean(user.householdId))
       );
       return;
     }
@@ -2440,24 +2609,152 @@ export function createBot() {
       const preset = data.replace("flow:split:preset:", "") as PaydayPresetKey;
       await applyPaydayPreset(user.id, user.householdId ?? null, preset);
       await safeAnswerCallback(ctx, "Template pos gajian diperbarui!");
-      const { html, kb } = await buildGajiTabunganHubView(user);
+      const { html, kb } = await buildPaydayConfigView(user);
       await safeEditMessageHtml(ctx, html, kb);
+      return;
+    }
+
+    if (data === "flow:split:add") {
+      await safeAnswerCallback(ctx);
+      await ctx.reply(
+        `➕ <b>TAMBAH 1 POS GAJIAN MANUAL</b> [SPLIT_ADD]\n\n` +
+          `Balas pesan ini dengan nama pos dan nominal Rupiahnya:\n` +
+          `• <code>Uang Kos 800rb @kas</code>\n` +
+          `• <code>Uang Makan 700rb @kas</code>\n` +
+          `• <code>Tabungan 500rb</code>\n` +
+          `• <code>Bank sisa</code> <i>(otomatis menampung sisa gaji)</i>`,
+        {
+          parse_mode: "HTML",
+          reply_markup: { force_reply: true, selective: true },
+        }
+      );
       return;
     }
 
     if (data === "flow:split:custom_pos") {
       await safeAnswerCallback(ctx);
       await ctx.reply(
-        `✏️ <b>ATUR POS GAJIAN CUSTOM</b> [SPLIT_POS]\n\n` +
-          `Balas pesan ini dengan daftar pos + persentase (total harus <b>100%</b>), pisahkan dengan koma:\n\n` +
+        `✏️ <b>ATUR SEMUA POS MANUAL SEKALIGUS</b> [SPLIT_POS]\n\n` +
+          `Balas pesan ini dengan daftar pos &amp; <b>nominal Rupiah</b>, pisahkan dengan koma:\n\n` +
           `Contoh:\n` +
-          `<code>Kas Keluarga 45, Pribadi 35, Tabungan 20</code>\n` +
-          `<i>(Kata "Kas/Keluarga" otomatis diarahkan ke 🏠 Kas Keluarga, "Tabungan" ke Target Tabungan!)</i>`,
+          `<code>Kas Keluarga 1jt, Bank 1jt, Tabungan 474rb</code>\n\n` +
+          `Atau pakai kata <code>sisa</code> untuk pos penampung sisa gaji:\n` +
+          `<code>Kas Keluarga 1jt, Tabungan 500rb, Bank sisa</code>`,
         {
           parse_mode: "HTML",
           reply_markup: { force_reply: true, selective: true },
         }
       );
+      return;
+    }
+
+    if (data.startsWith("flow:split:item:")) {
+      await safeAnswerCallback(ctx);
+      const itemId = parseInt(data.replace("flow:split:item:", ""), 10);
+      const allocations = await getOrInitPaydayAllocations(user.id, user.householdId);
+      const item = allocations.find((a) => a.id === itemId);
+
+      if (!item) {
+        const { html, kb } = await buildPaydayConfigView(user);
+        await safeEditMessageHtml(ctx, html, kb);
+        return;
+      }
+
+      const html =
+        `✏️ <b>EDIT POS: ${item.emoji} ${escapeHtml(item.name)}</b>\n\n` +
+        `• Nilai Saat Ini: <b>${formatPosBadge(item)}</b>\n` +
+        `• Dompet Tujuan: <b>${escapeHtml(item.walletName || "Bank/Default")}</b>\n` +
+        `• Target Tabungan: <b>${escapeHtml(item.goalName || "Tidak ada")}</b>\n\n` +
+        `Pilih pengaturan yang ingin diubah:`;
+
+      await safeEditMessageHtml(
+        ctx,
+        html,
+        getEditPaydayItemKeyboard(itemId, Boolean(item.targetGoalId))
+      );
+      return;
+    }
+
+    if (data.startsWith("flow:split:item_amt:")) {
+      await safeAnswerCallback(ctx);
+      const itemId = data.replace("flow:split:item_amt:", "");
+      await ctx.reply(
+        `💵 <b>UBAH NOMINAL POS</b> [SPLIT_ITEM_AMT:${itemId}]\n\n` +
+          `Balas pesan ini dengan nominal Rupiah baru (misal <code>1.2jt</code> atau <code>500rb</code>), atau ketik <code>sisa</code> agar menampung sisa gaji:`,
+        {
+          parse_mode: "HTML",
+          reply_markup: { force_reply: true, selective: true },
+        }
+      );
+      return;
+    }
+
+    if (data.startsWith("flow:split:item_wal:")) {
+      await safeAnswerCallback(ctx);
+      const itemId = parseInt(data.replace("flow:split:item_wal:", ""), 10);
+      const allWallets = await getAccessibleWallets(user.id, user.householdId);
+      const kb = new InlineKeyboard();
+      let col = 0;
+      for (const w of allWallets) {
+        kb.text(`${getWalletIcon(w.type)} ${w.name}`, `flow:split:item_wset:${itemId}:${w.id}`);
+        col++;
+        if (col % 2 === 0) kb.row();
+      }
+      if (col % 2 !== 0) kb.row();
+      kb.text("🔙 Kembali", `flow:split:item:${itemId}`);
+      await safeEditMessageHtml(ctx, "💳 <b>PILIH DOMPET TUJUAN UNTUK POS INI:</b>", kb);
+      return;
+    }
+
+    if (data.startsWith("flow:split:item_wset:")) {
+      const parts = data.split(":");
+      const itemId = parseInt(parts[3] || "0", 10);
+      const walletId = parseInt(parts[4] || "0", 10);
+      await updatePaydayAllocationItem(user.id, itemId, { targetWalletId: walletId });
+      await safeAnswerCallback(ctx, "Dompet tujuan pos diperbarui!");
+      const { html, kb } = await buildPaydayConfigView(user);
+      await safeEditMessageHtml(ctx, html, kb);
+      return;
+    }
+
+    if (data.startsWith("flow:split:item_goal:")) {
+      await safeAnswerCallback(ctx);
+      const itemId = parseInt(data.replace("flow:split:item_goal:", ""), 10);
+      const { goals } = await getSavingGoalsForUser(user.id, user.householdId);
+      const kb = new InlineKeyboard();
+      for (const g of goals) {
+        const tag = g.isShared ? "👨‍👩‍👧 " : "";
+        kb.text(`${tag}${g.emoji} ${g.name}`, `flow:split:item_gset:${itemId}:${g.id}`).row();
+      }
+      kb.text("❌ Lepas Target Tabungan", `flow:split:item_gset:${itemId}:0`).row();
+      kb.text("🔙 Kembali", `flow:split:item:${itemId}`);
+      await safeEditMessageHtml(
+        ctx,
+        "🎯 <b>KAITKAN POS INI KE TARGET TABUNGAN:</b>\n\nSaat Bagi Gajian dijalankan, nominal pos ini akan otomatis menambah progres target tabungan yang dipilih:",
+        kb
+      );
+      return;
+    }
+
+    if (data.startsWith("flow:split:item_gset:")) {
+      const parts = data.split(":");
+      const itemId = parseInt(parts[3] || "0", 10);
+      const rawGoalId = parseInt(parts[4] || "0", 10);
+      await updatePaydayAllocationItem(user.id, itemId, {
+        targetGoalId: rawGoalId > 0 ? rawGoalId : null,
+      });
+      await safeAnswerCallback(ctx, "Kaitan tabungan diperbarui!");
+      const { html, kb } = await buildPaydayConfigView(user);
+      await safeEditMessageHtml(ctx, html, kb);
+      return;
+    }
+
+    if (data.startsWith("flow:split:item_del:")) {
+      const itemId = parseInt(data.replace("flow:split:item_del:", ""), 10);
+      await deletePaydayAllocationItem(user.id, itemId);
+      await safeAnswerCallback(ctx, "Pos dihapus!");
+      const { html, kb } = await buildPaydayConfigView(user);
+      await safeEditMessageHtml(ctx, html, kb);
       return;
     }
 
@@ -2479,27 +2776,7 @@ export function createBot() {
       const parts = data.split(":");
       const amount = parseInt(parts[3] || "0", 10);
       const periodMonth = parts[4] || getCurrentMonthPeriod(user.timezone);
-
-      const allocations = await getOrInitPaydayAllocations(user.id, user.householdId);
-      const breakdown = calculatePaydayBreakdown(amount, allocations);
-
-      let html = `💸 <b>SIMULASI BAGI GAJIAN (${formatPeriodLabel(periodMonth)})</b>\n`;
-      html += `Total Gaji: <b>${formatRupiah(amount)}</b>\n\n`;
-      breakdown.forEach((item, idx) => {
-        const dest = item.walletName ? ` → ${escapeHtml(item.walletName)}` : "";
-        const goalTag = item.goalName ? ` + ${escapeHtml(item.goalName)}` : "";
-        html += `${idx + 1}. ${item.emoji} <b>${escapeHtml(item.name)}</b> (${item.percentage}%)${dest}${goalTag}: <b>${formatRupiah(item.amount)}</b>\n`;
-      });
-      html += `\n<i>Klik tombol di bawah untuk langsung memasukkan gaji ke tiap dompet &amp; tabungan:</i>`;
-
-      const kb = new InlineKeyboard()
-        .text("✅ Terapkan Pembagian Sekarang", `flow:split:exec:${amount}:${periodMonth}`)
-        .row()
-        .text("✏️ Ganti Nominal Gaji", "flow:split:custom_amt")
-        .text("🎛️ Ubah Pos (%)", "flow:split:config")
-        .row()
-        .text("🔙 Batal", "act:gaji_hub");
-
+      const { html, kb } = await buildPaydayPreviewView(user, amount, periodMonth);
       await safeEditMessageHtml(ctx, html, kb);
       return;
     }
@@ -2513,7 +2790,8 @@ export function createBot() {
         user.id,
         user.householdId ?? null,
         amount,
-        periodMonth
+        periodMonth,
+        user.defaultWalletId
       );
       await safeAnswerCallback(ctx, "Gaji berhasil dibagi ke semua pos!");
 
@@ -2529,9 +2807,13 @@ export function createBot() {
       let html = `🎉 <b>GAJI BERHASIL DITERIMA &amp; DIBAGI!</b>\n`;
       html += `Total: <b>+${formatRupiah(res.totalSalary)}</b> (${formatPeriodLabel(periodMonth)})\n\n`;
       for (const item of res.breakdown) {
+        if (item.amount <= 0) continue;
         const dest = item.walletName ? ` → ${escapeHtml(item.walletName)}` : "";
         const goalTag = item.goalName ? ` (+ ${escapeHtml(item.goalName)})` : "";
         html += `• ${item.emoji} <b>${escapeHtml(item.name)}</b>${dest}${goalTag}: <b>${formatRupiah(item.amount)}</b>\n`;
+      }
+      if (res.unallocatedAmount > 0) {
+        html += `• 🏦 <b>Sisa Gaji</b> → ${escapeHtml(res.unallocatedWalletName || "Bank")}: <b>${formatRupiah(res.unallocatedAmount)}</b>\n`;
       }
 
       const kb = new InlineKeyboard()
