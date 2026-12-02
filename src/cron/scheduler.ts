@@ -9,7 +9,7 @@ import {
   isScheduledReminderDay,
   isPaydayOnDate,
 } from "../lib/date.js";
-import { getTodaySummary } from "../bot/modules/finance.js";
+import { getTodaySummary, getFamilyTodaySharedExpense } from "../bot/modules/finance.js";
 import { calculateSalaryEstimation } from "../bot/modules/salary.js";
 import { updateUserSettings } from "../bot/modules/user.js";
 import { formatRupiah } from "../lib/money-parser.js";
@@ -19,7 +19,7 @@ import { format } from "date-fns";
 
 /**
  * Mengirimkan pengingat absensi pagi jika user belum absen.
- * Dilengkapi idempotensi harian (lastMorningReminderDate) agar aman terhadap jitter Vercel Cron.
+ * Dilengkapi idempotensi harian (lastMorningReminderDate) & filter hari kerja per user.
  */
 export async function sendMorningAttendanceReminders(
   bot: Bot,
@@ -35,12 +35,10 @@ export async function sendMorningAttendanceReminders(
     const zonedNow = toZonedTime(new Date(), tz);
     const today = getTodayDate(tz);
 
-    // Hormati jadwal hari pengingat (Setiap Hari / Senin-Jumat / Senin-Sabtu)
     if (!isScheduledReminderDay(zonedNow, u.settings?.reminderDays || "all")) {
       continue;
     }
 
-    // Cegah pengiriman ganda di hari yang sama
     if (u.settings?.lastMorningReminderDate === today) {
       continue;
     }
@@ -57,7 +55,7 @@ export async function sendMorningAttendanceReminders(
 
       if (existing.length === 0) {
         const kb = new InlineKeyboard()
-          .text("🚗 Berangkat Kerja", "act:berangkat")
+          .text("✅ Berangkat Kerja", "act:berangkat")
           .text("🏖️ Tidak Masuk", "act:tidak_masuk");
 
         const html =
@@ -77,7 +75,6 @@ export async function sendMorningAttendanceReminders(
           console.warn(`Gagal mengirim pengingat absen ke user ${u.telegramId}:`, err);
         }
       } else {
-        // Tandai sudah selesai untuk hari ini karena user sudah absen lebih dulu
         await updateUserSettings(u.id, { lastMorningReminderDate: today });
       }
     }
@@ -87,7 +84,7 @@ export async function sendMorningAttendanceReminders(
 }
 
 /**
- * Mengirimkan ringkasan keuangan malam hari.
+ * Mengirimkan ringkasan malam (status absen + pengeluaran pribadi + gabungan keluarga hari ini).
  * Dilengkapi idempotensi harian (lastNightSummaryDate).
  */
 export async function sendNightSummaryReminders(
@@ -112,9 +109,18 @@ export async function sendNightSummaryReminders(
     const targetSummaryTime = u.settings?.dailySummaryTime || "21:00";
 
     if (forceWindow || currentTimeStr === targetSummaryTime) {
-      const summary = await getTodaySummary(u.id, tz);
+      const [summary, familySharedToday] = await Promise.all([
+        getTodaySummary(u.id, tz),
+        u.householdId
+          ? getFamilyTodaySharedExpense(u.householdId, tz)
+          : Promise.resolve(0),
+      ]);
 
-      if (summary.transactions.length > 0 || summary.attendanceStatus !== "belum absen") {
+      if (
+        summary.transactions.length > 0 ||
+        summary.attendanceStatus !== "belum absen" ||
+        familySharedToday > 0
+      ) {
         let html =
           `🌙 <b>RINGKASAN MALAM HARI INI</b>\n` +
           `📅 ${formatDisplayDate(summary.today, tz)}\n\n` +
@@ -124,10 +130,17 @@ export async function sendNightSummaryReminders(
         if (summary.totalIncome > 0) {
           html += `💵 <b>Pemasukan Hari Ini:</b> ${formatRupiah(summary.totalIncome)}\n`;
         }
+        if (familySharedToday > 0) {
+          html += `👨‍👩‍👧 <b>Pengeluaran Gabungan Keluarga:</b> ${formatRupiah(familySharedToday)}\n`;
+        }
 
-        const kb = new InlineKeyboard()
-          .text("📊 Laporan Bulanan", "act:laporan")
-          .text("🎛️ Dashboard", "act:dashboard");
+        const kb = new InlineKeyboard();
+        if (u.householdId) {
+          kb.text("👨‍👩‍👧 Ringkasan Keluarga", "act:keluarga");
+        } else {
+          kb.text("📊 Laporan Bulanan", "act:laporan");
+        }
+        kb.text("🏠 Dashboard", "act:dashboard");
 
         try {
           await bot.api.sendMessage(u.telegramId, html, {
@@ -147,8 +160,8 @@ export async function sendNightSummaryReminders(
 }
 
 /**
- * Mengirimkan pengingat hari gajian beserta tombol 1-tap klaim gaji masuk ke dompet.
- * Dilengkapi idempotensi bulanan (lastPaydayReminderMonth) & penanganan bulan <31 hari.
+ * Mengirimkan pengingat hari gajian masing-masing beserta tombol 1-tap Terima & Bagi Gaji.
+ * Dilengkapi idempotensi bulanan (lastPaydayReminderMonth).
  */
 export async function sendPaydayNotification(
   bot: Bot,
@@ -183,16 +196,16 @@ export async function sendPaydayNotification(
           `Hari ini adalah jadwal penerimaan gajimu (tanggal ${profile.payDay}).\n` +
           `💰 <b>Estimasi Gaji Bersih:</b> ${formatRupiah(est.netEstimatedSalary)}\n` +
           `📅 <b>Kehadiran Bulan Ini:</b> ${est.daysWorked} hari berangkat\n\n` +
-          `<i>Sudah menerima transfer gaji? Klik tombol di bawah untuk langsung mencatat ke rekeningmu:</i>`;
+          `<i>Tap tombol di bawah untuk langsung membagi gaji ke dompet pribadi, Kas Keluarga, dan Tabunganmu:</i>`;
 
         const kb = new InlineKeyboard();
         if (est.netEstimatedSalary > 0) {
           kb.text(
-            `💰 Catat Gaji Masuk (${formatRupiah(est.netEstimatedSalary)})`,
-            `flow:gaji:claim:${est.netEstimatedSalary}:${est.periodMonth}`
+            `💸 Terima & Bagi Gaji (${formatRupiah(est.netEstimatedSalary)})`,
+            `flow:split:preview:${est.netEstimatedSalary}:${est.periodMonth}`
           ).row();
         }
-        kb.text("💼 Cek Rincian Gaji", "act:gaji");
+        kb.text("💰 Buka Menu Gaji & Tabungan", "act:gaji_hub");
 
         try {
           await bot.api.sendMessage(u.telegramId, html, {
@@ -212,10 +225,10 @@ export async function sendPaydayNotification(
 }
 
 /**
- * Memulai runner scheduler berkala (berjalan setiap 60 detik) untuk mode lokal dev / long-polling
+ * Memulai runner scheduler berkala (setiap 60 detik) untuk mode lokal dev / long-polling
  */
 export function startLocalScheduler(bot: Bot) {
-  console.log("⏰ Scheduler lokal aktif (Pengingat Absen 07:30, Gajian 08:00, Rekap 21:00)");
+  console.log("⏰ Scheduler lokal aktif (Absen 07:30, Gajian 08:00, Rekap Malam 21:00)");
 
   setInterval(async () => {
     try {

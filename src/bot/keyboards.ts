@@ -3,48 +3,62 @@ import { getWalletIcon } from "../lib/format.js";
 import { shiftMonthPeriod } from "../lib/date.js";
 
 /**
- * Menu keyboard utama yang selalu tampil di bagian bawah chat pengguna (Reply Keyboard)
+ * Menu keyboard bawah yang ringkas (4 tombol dalam 2 baris — bersih di layar HP)
  */
 export function getMainMenuKeyboard(): Keyboard {
   return new Keyboard()
-    .text("🚗 Berangkat Kerja")
-    .text("🏖️ Tidak Masuk")
+    .text("🚗 Absen Kerja")
+    .text("💸 Catat Uang")
     .row()
-    .text("💸 Catat Keuangan")
-    .text("📊 Laporan Hari Ini")
-    .row()
-    .text("💳 Saldo Dompet")
-    .text("💼 Info & Estimasi Gaji")
-    .row()
-    .text("🎛️ Dashboard Menu Lengkap")
+    .text("👨‍👩‍👧 Keluarga")
+    .text("💳 Saldo & Gaji")
     .resized()
     .persistent();
 }
 
 /**
- * Dashboard Menu Utama dengan Tombol Inline (Semua fitur bisa diakses 100% via tap)
+ * Dashboard Menu Utama yang ringkas (6 tombol dalam 3 baris)
  */
 export function getDashboardKeyboard(): InlineKeyboard {
   return new InlineKeyboard()
-    .text("🚗 Berangkat Kerja", "act:berangkat")
-    .text("🏖️ Tidak Masuk", "act:tidak_masuk")
-    .row()
+    .text("🚗 Absen Hari Ini", "act:absen_menu")
     .text("💸 Catat Uang", "flow:catat:start")
-    .text("🧾 Riwayat / Hapus", "act:riwayat")
     .row()
-    .text("💳 Saldo & Sesuaikan", "act:saldo")
-    .text("🔄 Pindah Saldo", "flow:tr:start")
+    .text("👨‍👩‍👧 Ringkasan Keluarga", "act:keluarga")
+    .text("💳 Saldo & Kas", "act:saldo")
     .row()
-    .text("💼 Info & Klaim Gaji", "act:gaji")
-    .text("📅 Rekap & Absen Susulan", "act:rekapabsen")
+    .text("💰 Gaji & Tabungan", "act:gaji_hub")
+    .text("📊 Rekap & Pengaturan", "act:more");
+}
+
+/**
+ * Submenu ringkas: Rekap & Pengaturan (memuat fitur sekunder agar layar utama tetap bersih)
+ */
+export function getMoreMenuKeyboard(): InlineKeyboard {
+  return new InlineKeyboard()
+    .text("📊 Ringkasan Hari Ini", "act:hariini")
+    .text("🧾 Riwayat & Hapus", "act:riwayat")
     .row()
-    .text("📊 Laporan Bulanan", "act:laporan")
+    .text("📈 Laporan Bulanan", "act:laporan")
     .text("🎯 Anggaran Kategori", "act:budget")
     .row()
     .text("📁 Unduh Excel/CSV", "act:export")
     .text("⚙️ Pengaturan", "act:settings")
     .row()
     .text("🔄 Refresh Dashboard", "act:dashboard");
+}
+
+/**
+ * Menu Absensi Kerja Ringkas (1 layar untuk Berangkat, Tidak Masuk, & Kalender/Susulan)
+ */
+export function getAbsenMenuKeyboard(): InlineKeyboard {
+  return new InlineKeyboard()
+    .text("✅ Berangkat Kerja", "act:berangkat")
+    .text("🏖️ Tidak Masuk", "act:tidak_masuk")
+    .row()
+    .text("📅 Kalender & Absen Susulan", "act:rekapabsen")
+    .row()
+    .text("🔙 Dashboard Utama", "act:dashboard");
 }
 
 /**
@@ -58,7 +72,7 @@ export function getTidakMasukKeyboard(workDate: string): InlineKeyboard {
     .text("🤒 Sakit", `absen:${workDate}:sakit`)
     .text("✈️ Cuti", `absen:${workDate}:cuti`)
     .row()
-    .text("🔙 Kembali ke Menu", "act:dashboard");
+    .text("🔙 Kembali", "act:absen_menu");
 }
 
 /**
@@ -85,16 +99,22 @@ export function getBackdateAttendanceKeyboard(
   twoDaysAgo: string
 ): InlineKeyboard {
   return new InlineKeyboard()
-    .text(`⏮️ Kemarin (${yesterday.slice(8, 10)}/${yesterday.slice(5, 7)})`, `flow:abs:pick:${yesterday}`)
-    .text(`⏪ 2 Hari Lalu (${twoDaysAgo.slice(8, 10)}/${twoDaysAgo.slice(5, 7)})`, `flow:abs:pick:${twoDaysAgo}`)
+    .text(
+      `⏮️ Kemarin (${yesterday.slice(8, 10)}/${yesterday.slice(5, 7)})`,
+      `flow:abs:pick:${yesterday}`
+    )
+    .text(
+      `⏪ 2 Hari Lalu (${twoDaysAgo.slice(8, 10)}/${twoDaysAgo.slice(5, 7)})`,
+      `flow:abs:pick:${twoDaysAgo}`
+    )
     .row()
     .text("✏️ Pilih Tanggal Lain (Ketik Tgl)", "flow:abs:custom")
     .row()
-    .text("🔙 Kembali ke Rekap Absen", "act:rekapabsen");
+    .text("🔙 Kembali ke Kalender", "act:rekapabsen");
 }
 
 /**
- * Inline keyboard konfirmasi cepat ongkos setelah absen berangkat (dilengkapi tombol nominal custom)
+ * Inline keyboard konfirmasi cepat ongkos setelah absen berangkat
  */
 export function getOngkosBerangkatKeyboard(workDate: string): InlineKeyboard {
   return new InlineKeyboard()
@@ -110,105 +130,249 @@ export function getOngkosBerangkatKeyboard(workDate: string): InlineKeyboard {
 }
 
 /**
- * Wizard Catat Uang - Step 1: Pilih Tipe (Pengeluaran vs Pemasukan)
+ * Alur Catat Uang 2 Langkah - Step 1: Langsung pilih Kategori (Gabungan Keluarga paling atas + switch Keluar/Masuk)
  */
-export function getFlowTypeKeyboard(): InlineKeyboard {
-  return new InlineKeyboard()
-    .text("🔴 Pengeluaran", "flow:catat:type:expense")
-    .text("🟢 Pemasukan", "flow:catat:type:income")
-    .row()
-    .text("🔙 Batal", "act:dashboard");
-}
-
-/**
- * Wizard Catat Uang - Step 2: Pilih Kategori
- */
-export function getFlowCategoryKeyboard(
+export function getQuickCategoryKeyboard(
   type: "expense" | "income",
-  categories: Array<{ id: number; name: string; emoji: string }>
+  cats: Array<{ id: number; name: string; emoji: string; isShared?: boolean }>
 ): InlineKeyboard {
   const keyboard = new InlineKeyboard();
 
   let col = 0;
-  for (const cat of categories) {
-    keyboard.text(`${cat.emoji} ${cat.name}`, `flow:catat:cat:${type}:${cat.id}`);
+  for (const cat of cats) {
+    const label = cat.isShared
+      ? `👨‍👩‍👧 ${cat.emoji} ${cat.name}`
+      : `${cat.emoji} ${cat.name}`;
+    keyboard.text(label, `flow:catat:cat:${type}:${cat.id}`);
     col++;
     if (col % 2 === 0) keyboard.row();
   }
 
   if (col % 2 !== 0) keyboard.row();
-  keyboard.text("🔙 Kembali", "flow:catat:start");
+
+  if (type === "expense") {
+    keyboard.text("🟢 Ganti ke Pemasukan", "flow:catat:type:income");
+  } else {
+    keyboard.text("🔴 Ganti ke Pengeluaran", "flow:catat:type:expense");
+  }
+  keyboard.text("🔙 Dashboard", "act:dashboard");
 
   return keyboard;
 }
 
 /**
- * Wizard Catat Uang - Step 3: Pilih Nominal Cepat ATAU Nominal & Catatan Custom
+ * Alur Catat Uang 2 Langkah - Step 2: Pilih Nominal Cepat (langsung simpan!) ATAU Nominal & Catatan Bebas
  */
-export function getFlowAmountKeyboard(type: string, catId: number): InlineKeyboard {
-  const isIncome = type === "income";
-
-  if (isIncome) {
+export function getQuickAmountKeyboard(type: string, catId: number): InlineKeyboard {
+  if (type === "income") {
     return new InlineKeyboard()
-      .text("Rp250.000", `flow:catat:amt:${type}:${catId}:250000`)
-      .text("Rp500.000", `flow:catat:amt:${type}:${catId}:500000`)
+      .text("Rp250.000", `flow:catat:qsave:${type}:${catId}:250000`)
+      .text("Rp500.000", `flow:catat:qsave:${type}:${catId}:500000`)
       .row()
-      .text("Rp1.000.000", `flow:catat:amt:${type}:${catId}:1000000`)
-      .text("Rp2.000.000", `flow:catat:amt:${type}:${catId}:2000000`)
+      .text("Rp1.000.000", `flow:catat:qsave:${type}:${catId}:1000000`)
+      .text("Rp2.000.000", `flow:catat:qsave:${type}:${catId}:2000000`)
       .row()
-      .text("Rp3.000.000", `flow:catat:amt:${type}:${catId}:3000000`)
-      .text("Rp5.000.000", `flow:catat:amt:${type}:${catId}:5000000`)
+      .text("Rp3.000.000", `flow:catat:qsave:${type}:${catId}:3000000`)
+      .text("Rp5.000.000", `flow:catat:qsave:${type}:${catId}:5000000`)
       .row()
       .text("✏️ Nominal & Catatan Bebas", `flow:catat:custom:${type}:${catId}`)
       .row()
-      .text("🔙 Kembali", `flow:catat:type:${type}`);
+      .text("🔙 Ganti Kategori", `flow:catat:type:${type}`);
   }
 
   return new InlineKeyboard()
-    .text("Rp5.000", `flow:catat:amt:${type}:${catId}:5000`)
-    .text("Rp10.000", `flow:catat:amt:${type}:${catId}:10000`)
-    .text("Rp15.000", `flow:catat:amt:${type}:${catId}:15000`)
+    .text("Rp10.000", `flow:catat:qsave:${type}:${catId}:10000`)
+    .text("Rp15.000", `flow:catat:qsave:${type}:${catId}:15000`)
+    .text("Rp20.000", `flow:catat:qsave:${type}:${catId}:20000`)
     .row()
-    .text("Rp20.000", `flow:catat:amt:${type}:${catId}:20000`)
-    .text("Rp25.000", `flow:catat:amt:${type}:${catId}:25000`)
-    .text("Rp35.000", `flow:catat:amt:${type}:${catId}:35000`)
+    .text("Rp25.000", `flow:catat:qsave:${type}:${catId}:25000`)
+    .text("Rp35.000", `flow:catat:qsave:${type}:${catId}:35000`)
+    .text("Rp50.000", `flow:catat:qsave:${type}:${catId}:50000`)
     .row()
-    .text("Rp50.000", `flow:catat:amt:${type}:${catId}:50000`)
-    .text("Rp100.000", `flow:catat:amt:${type}:${catId}:100000`)
-    .text("Rp200.000", `flow:catat:amt:${type}:${catId}:200000`)
+    .text("Rp100.000", `flow:catat:qsave:${type}:${catId}:100000`)
+    .text("Rp200.000", `flow:catat:qsave:${type}:${catId}:200000`)
+    .text("Rp500.000", `flow:catat:qsave:${type}:${catId}:500000`)
     .row()
     .text("✏️ Nominal & Catatan Bebas", `flow:catat:custom:${type}:${catId}`)
     .row()
-    .text("🔙 Kembali", `flow:catat:type:${type}`);
+    .text("🔙 Ganti Kategori", `flow:catat:type:${type}`);
 }
 
 /**
- * Wizard Catat Uang - Step 4: Pilih Dompet
+ * Keyboard Onboarding Keluarga (jika belum tergabung ke keluarga)
  */
-export function getFlowWalletKeyboard(
-  type: string,
-  catId: number,
-  amount: number,
-  wallets: Array<{ id: number; name: string; type: string }>
-): InlineKeyboard {
-  const keyboard = new InlineKeyboard();
+export function getFamilyOnboardingKeyboard(): InlineKeyboard {
+  return new InlineKeyboard()
+    .text("👨 Buat Keluarga (Saya Suami)", "flow:fam:create:suami")
+    .row()
+    .text("👩 Buat Keluarga (Saya Istri)", "flow:fam:create:istri")
+    .row()
+    .text("🔗 Gabung Pakai Kode Undang", "flow:fam:join")
+    .row()
+    .text("🔙 Dashboard Utama", "act:dashboard");
+}
 
+/**
+ * Keyboard Menu Ringkasan Keluarga (navigasi bulan + aksi cepat keluarga)
+ */
+export function getFamilyOverviewKeyboard(periodMonth: string): InlineKeyboard {
+  const prev = shiftMonthPeriod(periodMonth, -1);
+  const next = shiftMonthPeriod(periodMonth, 1);
+
+  return new InlineKeyboard()
+    .text("🤝 Setor Kas Keluarga", "flow:kas:start")
+    .text("➕ Kategori Gabungan", "flow:fam:addcat")
+    .row()
+    .text(`◀️ ${prev}`, `act:keluarga:${prev}`)
+    .text(`${next} ▶️`, `act:keluarga:${next}`)
+    .row()
+    .text("💑 Undang / Kelola Keluarga", "flow:fam:manage")
+    .text("🔙 Dashboard", "act:dashboard");
+}
+
+/**
+ * Keyboard Kelola Keluarga (Undang Pasangan, Ganti Peran Suami/Istri)
+ */
+export function getFamilyManageKeyboard(): InlineKeyboard {
+  return new InlineKeyboard()
+    .text("🔗 Buat Link Undang Pasangan", "flow:fam:invite")
+    .row()
+    .text("👨 Set Peran: Suami", "flow:fam:role:suami")
+    .text("👩 Set Peran: Istri", "flow:fam:role:istri")
+    .row()
+    .text("🔙 Kembali ke Keluarga", "act:keluarga");
+}
+
+/**
+ * Wizard Setor Kas Keluarga - Step 1: Pilih Dompet Sumber Pribadi
+ */
+export function getContributeKasWalletKeyboard(
+  personalWallets: Array<{ id: number; name: string; type: string }>
+): InlineKeyboard {
+  const kb = new InlineKeyboard();
   let col = 0;
-  for (const w of wallets) {
-    const icon = getWalletIcon(w.type);
-    keyboard.text(`${icon} ${w.name}`, `flow:catat:save:${type}:${catId}:${amount}:${w.id}`);
+  for (const w of personalWallets) {
+    kb.text(`${getWalletIcon(w.type)} ${w.name}`, `flow:kas:from:${w.id}`);
     col++;
-    if (col % 2 === 0) keyboard.row();
+    if (col % 2 === 0) kb.row();
+  }
+  if (col % 2 !== 0) kb.row();
+  kb.text("🔙 Batal", "act:keluarga");
+  return kb;
+}
+
+/**
+ * Wizard Setor Kas Keluarga - Step 2: Pilih Nominal Patungan
+ */
+export function getContributeKasAmountKeyboard(fromWalletId: number): InlineKeyboard {
+  return new InlineKeyboard()
+    .text("Rp100.000", `flow:kas:exec:${fromWalletId}:100000`)
+    .text("Rp250.000", `flow:kas:exec:${fromWalletId}:250000`)
+    .row()
+    .text("Rp500.000", `flow:kas:exec:${fromWalletId}:500000`)
+    .text("Rp1.000.000", `flow:kas:exec:${fromWalletId}:1000000`)
+    .row()
+    .text("✏️ Nominal Setoran Lain", `flow:kas:custom:${fromWalletId}`)
+    .row()
+    .text("🔙 Pilih Dompet Lain", "flow:kas:start");
+}
+
+/**
+ * Hub Gaji & Tabungan
+ */
+export function getGajiTabunganHubKeyboard(
+  estimatedSalary: number,
+  periodMonth: string
+): InlineKeyboard {
+  const kb = new InlineKeyboard();
+  if (estimatedSalary > 0) {
+    kb.text(
+      `💸 Terima & Bagi Gaji`,
+      `flow:split:preview:${estimatedSalary}:${periodMonth}`
+    )
+      .text("🎯 Kelola Tabungan", "act:tabungan")
+      .row();
+  } else {
+    kb.text("🎯 Kelola Tabungan", "act:tabungan")
+      .text("💸 Bagi Gaji Manual", "flow:split:custom_amt")
+      .row();
   }
 
-  if (col % 2 !== 0) keyboard.row();
-  keyboard.text("🔙 Kembali", `flow:catat:cat:${type}:${catId}`);
+  kb.text("🎛️ Atur Pos Gajian (%)", "flow:split:config")
+    .text("⚙️ Profil & Potongan Gaji", "act:gaji")
+    .row()
+    .text("🔙 Dashboard Utama", "act:dashboard");
 
-  return keyboard;
+  return kb;
 }
 
 /**
- * Wizard Sesuaikan Saldo Dompet - Step 1: Pilih Dompet
+ * Keyboard Daftar Target Tabungan (Keluarga & Pribadi)
+ */
+export function getSavingGoalsKeyboard(
+  goals: Array<{ id: number; name: string; emoji: string; isShared: boolean }>,
+  hasHousehold: boolean
+): InlineKeyboard {
+  const kb = new InlineKeyboard();
+
+  for (const g of goals) {
+    const scopeIcon = g.isShared ? "👨‍👩‍👧 " : "";
+    kb.text(`➕ Setor: ${scopeIcon}${g.emoji} ${g.name}`, `flow:goal:dep:${g.id}`).row();
+  }
+
+  if (hasHousehold) {
+    kb.text("✨ Target Keluarga Baru", "flow:goal:new:shared")
+      .text("✨ Target Pribadi Baru", "flow:goal:new:personal")
+      .row();
+  } else {
+    kb.text("✨ Buat Target Tabungan Baru", "flow:goal:new:personal").row();
+  }
+
+  if (goals.length > 0) {
+    kb.text("➖ Tarik / Hapus Target", "flow:goal:manage").row();
+  }
+
+  kb.text("🔙 Gaji & Tabungan", "act:gaji_hub").text("🏠 Menu", "act:dashboard");
+  return kb;
+}
+
+/**
+ * Keyboard Nominal Setor Target Tabungan
+ */
+export function getSavingDepositAmountKeyboard(goalId: number): InlineKeyboard {
+  return new InlineKeyboard()
+    .text("Rp50.000", `flow:goal:dexec:${goalId}:50000`)
+    .text("Rp100.000", `flow:goal:dexec:${goalId}:100000`)
+    .row()
+    .text("Rp250.000", `flow:goal:dexec:${goalId}:250000`)
+    .text("Rp500.000", `flow:goal:dexec:${goalId}:500000`)
+    .row()
+    .text("Rp1.000.000", `flow:goal:dexec:${goalId}:1000000`)
+    .text("✏️ Nominal Lain", `flow:goal:dcustom:${goalId}`)
+    .row()
+    .text("🔙 Kembali ke Tabungan", "act:tabungan");
+}
+
+/**
+ * Keyboard Pengaturan Template Pos Bagi Gajian
+ */
+export function getPaydayConfigKeyboard(hasHousehold: boolean): InlineKeyboard {
+  const kb = new InlineKeyboard();
+  if (hasHousehold) {
+    kb.text("🏠 40% Kas Keluarga / 40% Pribadi / 20% Tabungan", "flow:split:preset:family_40_40_20").row();
+  }
+  kb.text("📊 50% Pokok / 30% Harian / 20% Tabungan", "flow:split:preset:50_30_20")
+    .row()
+    .text("🛡️ 60% Pokok / 20% Harian / 20% Tabungan", "flow:split:preset:60_20_20")
+    .row()
+    .text("✏️ Atur Persentase Custom Sendiri", "flow:split:custom_pos")
+    .row()
+    .text("🔙 Kembali", "act:gaji_hub");
+  return kb;
+}
+
+/**
+ * Wizard Sesuaikan Saldo Dompet - Step 1: Pilih Dompet (termasuk Kas Keluarga)
  */
 export function getAdjustWalletSelectKeyboard(
   wallets: Array<{ id: number; name: string; type: string }>
@@ -258,7 +422,7 @@ export function getTransferFromKeyboard(
     if (col % 2 === 0) keyboard.row();
   }
   if (col % 2 !== 0) keyboard.row();
-  keyboard.text("🔙 Batal", "act:dashboard");
+  keyboard.text("🔙 Batal", "act:saldo");
   return keyboard;
 }
 
@@ -360,7 +524,7 @@ export function getSetGajiPaydayKeyboard(
 }
 
 /**
- * Pilihan Potongan Rutin Bulanan (BPJS, Kasbon, dll)
+ * Pilihan Potongan Rutin Bulanan
  */
 export function getSetGajiDeductionKeyboard(): InlineKeyboard {
   return new InlineKeyboard()
@@ -374,30 +538,7 @@ export function getSetGajiDeductionKeyboard(): InlineKeyboard {
     .row()
     .text("✏️ Masukkan Potongan Custom", "flow:sg:ded:custom")
     .row()
-    .text("🔙 Kembali ke Info Gaji", "act:gaji");
-}
-
-/**
- * Pilihan Dompet untuk 1-Tap Klaim / Catat Gaji Masuk
- */
-export function getClaimSalaryWalletKeyboard(
-  amount: number,
-  periodMonth: string,
-  wallets: Array<{ id: number; name: string; type: string }>
-): InlineKeyboard {
-  const keyboard = new InlineKeyboard();
-  let col = 0;
-  for (const w of wallets) {
-    keyboard.text(
-      `${getWalletIcon(w.type)} ${w.name}`,
-      `flow:gaji:pay:${amount}:${periodMonth}:${w.id}`
-    );
-    col++;
-    if (col % 2 === 0) keyboard.row();
-  }
-  if (col % 2 !== 0) keyboard.row();
-  keyboard.text("🔙 Batal", "act:gaji");
-  return keyboard;
+    .text("🔙 Kembali", "act:gaji");
 }
 
 /**
@@ -409,11 +550,12 @@ export function getTransactionActionKeyboard(transactionId: number): InlineKeybo
     .text("📂 Ganti Kategori", `tx:chcat:${transactionId}`)
     .row()
     .text("🗑️ Hapus (Undo)", `tx:delete:${transactionId}`)
-    .text("🎛️ Menu Utama", "act:dashboard");
+    .text("💸 Catat Lagi", "flow:catat:start")
+    .text("🏠 Menu", "act:dashboard");
 }
 
 /**
- * Keyboard daftar transaksi terakhir untuk hapus cepat per nomor (#1, #2, ...)
+ * Keyboard daftar transaksi terakhir untuk hapus cepat per nomor
  */
 export function getRecentTransactionsKeyboard(
   txItems: Array<{ id: number }>
@@ -426,12 +568,12 @@ export function getRecentTransactionsKeyboard(
     if (col % 3 === 0) kb.row();
   });
   if (col % 3 !== 0) kb.row();
-  kb.text("💸 Catat Baru", "flow:catat:start").text("🔙 Menu Utama", "act:dashboard");
+  kb.text("💸 Catat Baru", "flow:catat:start").text("🔙 Menu", "act:dashboard");
   return kb;
 }
 
 /**
- * Navigasi bulan (◀️ Bulan Lalu | Bulan Ini ▶️) untuk Laporan & Rekap Absen
+ * Navigasi bulan untuk Laporan & Rekap Absen
  */
 export function getMonthNavigationKeyboard(
   actionPrefix: "act:laporan" | "act:rekapabsen",
@@ -453,7 +595,7 @@ export function getMonthNavigationKeyboard(
     kb.row();
   }
 
-  kb.text("🔙 Menu Utama", "act:dashboard");
+  kb.text("🔙 Dashboard", "act:dashboard");
   return kb;
 }
 
@@ -461,11 +603,11 @@ export function getMonthNavigationKeyboard(
  * Wizard Atur Anggaran - Step 1: Pilih Kategori Pengeluaran
  */
 export function getBudgetCategoryKeyboard(
-  categories: Array<{ id: number; name: string; emoji: string }>
+  cats: Array<{ id: number; name: string; emoji: string }>
 ): InlineKeyboard {
   const keyboard = new InlineKeyboard();
   let col = 0;
-  for (const cat of categories) {
+  for (const cat of cats) {
     keyboard.text(`${cat.emoji} ${cat.name}`, `flow:bg:cat:${cat.id}`);
     col++;
     if (col % 2 === 0) keyboard.row();
@@ -476,7 +618,7 @@ export function getBudgetCategoryKeyboard(
 }
 
 /**
- * Wizard Atur Anggaran - Step 2: Pilih Batas Nominal Anggaran Bulanan (+ Opsi Hapus Anggaran)
+ * Wizard Atur Anggaran - Step 2: Pilih Batas Nominal Anggaran Bulanan
  */
 export function getBudgetAmountKeyboard(catId: number): InlineKeyboard {
   return new InlineKeyboard()
@@ -489,7 +631,7 @@ export function getBudgetAmountKeyboard(catId: number): InlineKeyboard {
     .text("Rp2.000.000", `flow:bg:save:${catId}:2000000`)
     .text("Rp3.000.000", `flow:bg:save:${catId}:3000000`)
     .row()
-    .text("✏️ Masukkan Angka Bebas", `flow:bg:custom:${catId}`)
+    .text("✏️ Angka Bebas", `flow:bg:custom:${catId}`)
     .text("🗑️ Hapus Batas", `flow:bg:save:${catId}:0`)
     .row()
     .text("🔙 Kembali", "flow:bg:start");
@@ -500,22 +642,27 @@ export function getBudgetAmountKeyboard(catId: number): InlineKeyboard {
  */
 export function getSettingsKeyboard(
   morningEnabled: boolean,
-  nightEnabled: boolean
+  nightEnabled: boolean,
+  partnerNotifyEnabled: boolean
 ): InlineKeyboard {
   return new InlineKeyboard()
     .text("💳 Ubah Dompet Default", "flow:set:wallet")
+    .text("🏷️ Tambah Kategori", "flow:set:addcat")
     .row()
     .text(
-      `🌅 Pengingat Pagi: ${morningEnabled ? "ON ✅" : "OFF 🔕"}`,
+      `💑 Info Pasangan: ${partnerNotifyEnabled ? "ON ✅" : "OFF 🔕"}`,
+      "flow:set:toggle_partner"
+    )
+    .row()
+    .text(
+      `🌅 Pengingat Absen: ${morningEnabled ? "ON ✅" : "OFF 🔕"}`,
       "flow:set:toggle_morning"
     )
-    .text("📅 Ubah Hari Pengingat", "flow:set:cycle_days")
+    .text("📅 Hari Absen", "flow:set:cycle_days")
     .row()
     .text(
       `🌙 Rekap Malam: ${nightEnabled ? "ON ✅" : "OFF 🔕"}`,
       "flow:set:toggle_night"
     )
-    .text("🏷️ Tambah Kategori", "flow:set:addcat")
-    .row()
     .text("🔙 Menu Utama", "act:dashboard");
 }

@@ -23,58 +23,69 @@ app.use("*", async (c, next) => {
 app.onError((err, c) => {
   console.error("❌ Global Hono Error:", err);
   if (c.req.path.includes("webhook")) {
-    // Kembalikan 200 OK ke Telegram agar antrean webhook tidak tersangkut retry loop 500
     return c.json({ ok: true, handledError: true }, 200);
   }
   return c.json({ status: "error", message: "Internal server error" }, 500);
 });
 
-// Endpoint Cron Trigger (kompatibel dengan Vercel Cron dengan jitter waktu maupun trigger eksternal)
-const handleCron = async (c: any) => {
+function isAuthorizedCron(c: any): boolean {
   const authHeader = c.req.header("Authorization") || c.req.query("key");
   const isVercelCron = c.req.header("x-vercel-cron") === "1";
+  if (isVercelCron) return true;
+  if (!env.WEBHOOK_SECRET) return true;
+  return (
+    authHeader === `Bearer ${env.WEBHOOK_SECRET}` || authHeader === env.WEBHOOK_SECRET
+  );
+}
 
-  if (
-    !isVercelCron &&
-    env.WEBHOOK_SECRET &&
-    authHeader !== `Bearer ${env.WEBHOOK_SECRET}` &&
-    authHeader !== env.WEBHOOK_SECRET
-  ) {
+// 1. Cron Pagi (07:30 WIB): Pengingat Absen Pagi + Cek Hari Gajian
+const handleMorningCron = async (c: any) => {
+  if (!isAuthorizedCron(c)) {
     return c.text("Unauthorized cron secret", 401);
   }
-
-  const job = c.req.query("job");
-  let morningSent = 0;
-  let paydaySent = 0;
-  let nightSent = 0;
-
-  if (job === "morning") {
-    morningSent = await sendMorningAttendanceReminders(bot, true);
-  } else if (job === "payday") {
-    paydaySent = await sendPaydayNotification(bot, true);
-  } else if (job === "night") {
-    nightSent = await sendNightSummaryReminders(bot, true);
-  } else {
-    // Fallback cerdas berdasarkan jam WIB saat ini bila dipanggil tanpa parameter ?job=
-    const wibHour = toZonedTime(new Date(), env.DEFAULT_TIMEZONE).getHours();
-    if (wibHour >= 5 && wibHour <= 10) {
-      morningSent = await sendMorningAttendanceReminders(bot, true);
-      paydaySent = await sendPaydayNotification(bot, true);
-    } else if (wibHour >= 19 && wibHour <= 23) {
-      nightSent = await sendNightSummaryReminders(bot, true);
-    } else {
-      morningSent = await sendMorningAttendanceReminders(bot, false);
-      paydaySent = await sendPaydayNotification(bot, false);
-      nightSent = await sendNightSummaryReminders(bot, false);
-    }
-  }
-
+  const [morningSent, paydaySent] = await Promise.all([
+    sendMorningAttendanceReminders(bot, true),
+    sendPaydayNotification(bot, true),
+  ]);
   return c.json({
     status: "success",
-    job: job || "auto",
-    sent: { morningSent, paydaySent, nightSent },
+    job: "morning",
+    sent: { morningSent, paydaySent },
     executedAt: new Date().toISOString(),
   });
+};
+
+// 2. Cron Malam (21:00 WIB): Rekap Harian Pribadi & Keluarga
+const handleNightCron = async (c: any) => {
+  if (!isAuthorizedCron(c)) {
+    return c.text("Unauthorized cron secret", 401);
+  }
+  const nightSent = await sendNightSummaryReminders(bot, true);
+  return c.json({
+    status: "success",
+    job: "night",
+    sent: { nightSent },
+    executedAt: new Date().toISOString(),
+  });
+};
+
+// 3. Cron Fallback (kompatibilitas lama / trigger eksternal)
+const handleAutoCron = async (c: any) => {
+  if (!isAuthorizedCron(c)) {
+    return c.text("Unauthorized cron secret", 401);
+  }
+  const job = c.req.query("job");
+  if (job === "morning" || job === "payday") return handleMorningCron(c);
+  if (job === "night") return handleNightCron(c);
+
+  const wibHour = toZonedTime(new Date(), env.DEFAULT_TIMEZONE).getHours();
+  if (wibHour >= 5 && wibHour <= 11) {
+    return handleMorningCron(c);
+  }
+  if (wibHour >= 19 && wibHour <= 23) {
+    return handleNightCron(c);
+  }
+  return c.json({ status: "skipped", wibHour, executedAt: new Date().toISOString() });
 };
 
 // Health check endpoint
@@ -82,6 +93,7 @@ const handleHealth = (c: any) => {
   return c.json({
     status: "ok",
     service: "bot-tele-daily",
+    mode: "family-and-work",
     platform: "vercel",
     timestamp: new Date().toISOString(),
   });
@@ -92,16 +104,20 @@ app.get("/api/health", handleHealth);
 
 const handleRoot = (c: any) => {
   if (c.req.query("job") || c.req.header("x-vercel-cron") === "1") {
-    return handleCron(c);
+    return handleAutoCron(c);
   }
-  return c.text("🤖 DailyWork Bot API is running!");
+  return c.text("🏠 DailyWork Family Bot API is running!");
 };
 
 app.get("/", handleRoot);
 app.get("/api", handleRoot);
 
-app.get("/cron/reminders", handleCron);
-app.get("/api/cron/reminders", handleCron);
+app.get("/cron/morning", handleMorningCron);
+app.get("/api/cron/morning", handleMorningCron);
+app.get("/cron/night", handleNightCron);
+app.get("/api/cron/night", handleNightCron);
+app.get("/cron/reminders", handleAutoCron);
+app.get("/api/cron/reminders", handleAutoCron);
 
 // Telegram Webhook Handler (onTimeout: "return" mencegah HTTP 500 saat cold-start lambat)
 const grammyWebhook = webhookCallback(bot, "hono", {

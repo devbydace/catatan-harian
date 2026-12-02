@@ -8,23 +8,29 @@ import {
   UserSettings,
 } from "../../db/schema.js";
 
+/**
+ * Mengambil user berdasarkan Telegram ID tanpa membuat baris baru (untuk cek akses whitelist keluarga)
+ */
+export async function getUserByTelegramId(telegramId: number) {
+  const [existing] = await db
+    .select()
+    .from(users)
+    .where(eq(users.telegramId, telegramId))
+    .limit(1);
+  return existing || null;
+}
+
 export async function getOrCreateUser(telegramUser: {
   id: number;
   first_name: string;
   username?: string;
 }) {
-  // 1. Cek apakah user sudah terdaftar
-  const existing = await db
-    .select()
-    .from(users)
-    .where(eq(users.telegramId, telegramUser.id))
-    .limit(1);
-
-  if (existing.length > 0 && existing[0]) {
-    return existing[0];
+  const existing = await getUserByTelegramId(telegramUser.id);
+  if (existing) {
+    return existing;
   }
 
-  // 2. Buat user baru
+  // 1. Buat user baru
   const [newUser] = await db
     .insert(users)
     .values({
@@ -38,6 +44,7 @@ export async function getOrCreateUser(telegramUser: {
         reminderDays: "all",
         enableNightSummary: true,
         dailySummaryTime: "21:00",
+        notifyPartnerOnSharedTx: true,
       },
     })
     .returning();
@@ -46,14 +53,14 @@ export async function getOrCreateUser(telegramUser: {
     throw new Error("Gagal membuat user baru");
   }
 
-  // 3. Seed dompet default (Tunai, Bank Jago, E-Wallet, Lain-lain)
+  // 2. Seed 4 dompet pribadi default: Tunai, Bank, E-Wallet, Lain-lain
   const [cashWallet] = await db
     .insert(wallets)
     .values([
-      { userId: newUser.id, name: "Tunai", type: "cash", initialBalance: 0 },
-      { userId: newUser.id, name: "Bank Jago", type: "bank", initialBalance: 0 },
-      { userId: newUser.id, name: "E-Wallet", type: "ewallet", initialBalance: 0 },
-      { userId: newUser.id, name: "Lain-lain", type: "other", initialBalance: 0 },
+      { userId: newUser.id, isShared: false, name: "Tunai", type: "cash", initialBalance: 0 },
+      { userId: newUser.id, isShared: false, name: "Bank", type: "bank", initialBalance: 0 },
+      { userId: newUser.id, isShared: false, name: "E-Wallet", type: "ewallet", initialBalance: 0 },
+      { userId: newUser.id, isShared: false, name: "Lain-lain", type: "other", initialBalance: 0 },
     ])
     .returning();
 
@@ -65,77 +72,112 @@ export async function getOrCreateUser(telegramUser: {
     newUser.defaultWalletId = cashWallet.id;
   }
 
-  // 4. Seed kategori default
-  await db.insert(categories).values([
-    {
+  // 3. Seed kategori pribadi default + inisialisasi profil gaji secara paralel
+  await Promise.all([
+    db.insert(categories).values([
+      {
+        userId: newUser.id,
+        isShared: false,
+        name: "Jajan & Kopi",
+        emoji: "☕",
+        kind: "expense",
+        keywords: ["kopi", "jajan", "snack", "cemilan", "boba", "es", "minum", "roti"],
+      },
+      {
+        userId: newUser.id,
+        isShared: false,
+        name: "Transportasi",
+        emoji: "🛵",
+        kind: "expense",
+        keywords: [
+          "bensin",
+          "parkir",
+          "tol",
+          "ojol",
+          "grab",
+          "gojek",
+          "ongkos",
+          "busway",
+          "kereta",
+          "pertalite",
+          "pertamax",
+        ],
+      },
+      {
+        userId: newUser.id,
+        isShared: false,
+        name: "Belanja Pribadi",
+        emoji: "🛒",
+        kind: "expense",
+        keywords: ["belanja", "indomaret", "alfamart", "sabun", "shopee", "tokopedia", "baju"],
+      },
+      {
+        userId: newUser.id,
+        isShared: false,
+        name: "Pulsa & Tagihan",
+        emoji: "📱",
+        kind: "expense",
+        keywords: ["pulsa", "paket data", "kuota", "bpjs", "langganan"],
+      },
+      {
+        userId: newUser.id,
+        isShared: false,
+        name: "Lainnya",
+        emoji: "📦",
+        kind: "expense",
+        keywords: [],
+      },
+      {
+        userId: newUser.id,
+        isShared: false,
+        name: "Gaji",
+        emoji: "💼",
+        kind: "income",
+        keywords: ["gaji", "salary", "upah"],
+      },
+      {
+        userId: newUser.id,
+        isShared: false,
+        name: "Bonus",
+        emoji: "🎁",
+        kind: "income",
+        keywords: ["bonus", "thr", "hadiah", "komisi"],
+      },
+      {
+        userId: newUser.id,
+        isShared: false,
+        name: "Tambahan",
+        emoji: "💻",
+        kind: "income",
+        keywords: ["freelance", "proyek", "tambahan", "side hustle"],
+      },
+    ]),
+    db.insert(salaryProfiles).values({
       userId: newUser.id,
-      name: "Makan & Minum",
-      emoji: "🍔",
-      kind: "expense",
-      keywords: ["makan", "minum", "kopi", "sarapan", "siang", "malam", "jajan", "bakso", "mie", "nasi", "es", "ayam"],
-    },
-    {
-      userId: newUser.id,
-      name: "Transportasi",
-      emoji: "🛵",
-      kind: "expense",
-      keywords: ["bensin", "parkir", "tol", "ojol", "grab", "gojek", "ongkos", "busway", "kereta", "pertalite", "pertamax"],
-    },
-    {
-      userId: newUser.id,
-      name: "Belanja",
-      emoji: "🛒",
-      kind: "expense",
-      keywords: ["belanja", "supermarket", "indomaret", "alfamart", "pasar", "sabun", "shopee", "tokopedia"],
-    },
-    {
-      userId: newUser.id,
-      name: "Tagihan",
-      emoji: "💡",
-      kind: "expense",
-      keywords: ["listrik", "pln", "wifi", "pulsa", "paket data", "kuota", "air", "pdam", "bpjs", "sewa", "kos"],
-    },
-    {
-      userId: newUser.id,
-      name: "Lainnya",
-      emoji: "📦",
-      kind: "expense",
-      keywords: [],
-    },
-    {
-      userId: newUser.id,
-      name: "Gaji",
-      emoji: "💼",
-      kind: "income",
-      keywords: ["gaji", "salary", "upah"],
-    },
-    {
-      userId: newUser.id,
-      name: "Bonus",
-      emoji: "🎁",
-      kind: "income",
-      keywords: ["bonus", "thr", "hadiah", "komisi"],
-    },
-    {
-      userId: newUser.id,
-      name: "Freelance",
-      emoji: "💻",
-      kind: "income",
-      keywords: ["freelance", "proyek", "side hustle"],
-    },
+      payType: "monthly",
+      baseAmount: 0,
+      payDay: 25,
+      allowancePerWorkDay: 0,
+      fixedDeductions: 0,
+    }),
   ]);
 
-  // 5. Inisialisasi profil gaji default
-  await db.insert(salaryProfiles).values({
-    userId: newUser.id,
-    payType: "monthly",
-    baseAmount: 0,
-    payDay: 25,
-    allowancePerWorkDay: 0,
-    fixedDeductions: 0,
-  });
-
   return newUser;
+}
+
+/**
+ * Mengubah peran anggota keluarga (Suami / Istri / Anggota)
+ */
+export async function updateUserFamilyRole(
+  userId: number,
+  role: "suami" | "istri" | "anggota"
+) {
+  const [updated] = await db
+    .update(users)
+    .set({ familyRole: role, updatedAt: new Date() })
+    .where(eq(users.id, userId))
+    .returning();
+  return updated || null;
 }
 
 /**
@@ -177,6 +219,7 @@ export async function updateUserSettings(userId: number, partial: Partial<UserSe
     reminderDays: "all",
     enableNightSummary: true,
     dailySummaryTime: "21:00",
+    notifyPartnerOnSharedTx: true,
     ...(existing?.settings || {}),
     ...partial,
   };
@@ -191,7 +234,7 @@ export async function updateUserSettings(userId: number, partial: Partial<UserSe
 }
 
 /**
- * Menambahkan kategori baru custom milik user
+ * Menambahkan kategori pribadi baru custom milik user
  */
 export async function createCustomCategory(
   userId: number,
@@ -206,6 +249,7 @@ export async function createCustomCategory(
     .insert(categories)
     .values({
       userId,
+      isShared: false,
       kind,
       emoji: emoji.trim() || "🏷️",
       name: cleanName,

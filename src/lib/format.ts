@@ -15,10 +15,51 @@ export function escapeHtml(input: string | number | null | undefined): string {
  * Mendapatkan ikon dompet sesuai tipe
  */
 export function getWalletIcon(type: string): string {
+  if (type === "shared") return "🏠";
   if (type === "cash") return "💵";
   if (type === "bank") return "🏦";
   if (type === "ewallet") return "📱";
   return "💳";
+}
+
+/**
+ * Mendapatkan label peran anggota keluarga yang ramah pengguna
+ */
+export function getFamilyRoleLabel(role?: string | null, firstName?: string): string {
+  if (role === "suami") return "👨 Suami";
+  if (role === "istri") return "👩 Istri";
+  return firstName ? `👤 ${firstName}` : "👤 Anggota";
+}
+
+/**
+ * Label singkat peran tanpa emoji untuk kalimat notifikasi
+ */
+export function getFamilyRoleShort(role?: string | null, firstName?: string): string {
+  if (role === "suami") return "Suami";
+  if (role === "istri") return "Istri";
+  return firstName || "Pasangan";
+}
+
+/**
+ * Format Rupiah ringkas untuk baris padat (contoh: 1500000 -> "Rp1,5jt", 250000 -> "Rp250rb")
+ */
+export function formatCompactRupiah(amount: number): string {
+  const isNeg = amount < 0;
+  const abs = Math.abs(Math.round(amount));
+  const sign = isNeg ? "-" : "";
+
+  if (abs >= 1_000_000) {
+    const jt = abs / 1_000_000;
+    const str = Number.isInteger(jt)
+      ? String(jt)
+      : jt.toFixed(2).replace(/0+$/, "").replace(/\.$/, "").replace(".", ",");
+    return `${sign}Rp${str}jt`;
+  }
+  if (abs >= 10_000 && abs % 1_000 === 0) {
+    return `${sign}Rp${abs / 1_000}rb`;
+  }
+  const formatted = abs.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+  return `${sign}Rp${formatted}`;
 }
 
 /**
@@ -51,7 +92,7 @@ export function getReminderDaysLabel(days?: "all" | "mon_fri" | "mon_sat"): stri
 }
 
 /**
- * Render progress bar teks untuk anggaran kategori
+ * Render progress bar teks untuk tabungan & anggaran kategori
  */
 export function renderProgressBar(percentage: number, length: number = 8): string {
   const clamped = Math.max(0, Math.min(100, percentage));

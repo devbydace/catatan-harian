@@ -8,15 +8,11 @@
   ],
   "crons": [
     {
-      "path": "/api/cron/reminders?job=morning",
+      "path": "/api/cron/morning",
       "schedule": "30 0 * * *"
     },
     {
-      "path": "/api/cron/reminders?job=payday",
-      "schedule": "0 1 * * *"
-    },
-    {
-      "path": "/api/cron/reminders?job=night",
+      "path": "/api/cron/night",
       "schedule": "0 14 * * *"
     }
   ]

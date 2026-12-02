@@ -1,4 +1,4 @@
-import { eq, and, isNull, sql, desc } from "drizzle-orm";
+import { eq, and, isNull, sql, desc, or } from "drizzle-orm";
 import { db } from "../../db/index.js";
 import { transactions, wallets, categories, attendances } from "../../db/schema.js";
 import { ParsedTransaction } from "../../lib/money-parser.js";
@@ -9,19 +9,29 @@ import {
 } from "../../lib/date.js";
 
 /**
- * Mencocokkan nama dompet dari tag/input teks secara fleksibel (fuzzy)
+ * Mencocokkan nama dompet dari tag/input teks secara fleksibel (termasuk @kas, @bank, @ewallet, @tunai)
  */
-export function matchWalletByKeyword<T extends { id: number; name: string; type: string }>(
-  userWallets: T[],
-  rawKeyword: string
-): T | undefined {
+export function matchWalletByKeyword<
+  T extends { id: number; name: string; type: string; isShared?: boolean }
+>(userWallets: T[], rawKeyword: string): T | undefined {
   const tag = rawKeyword.toLowerCase().replace(/[-_ ]/g, "");
   if (!tag) return undefined;
 
   return userWallets.find((w) => {
     const wName = w.name.toLowerCase().replace(/[-_ ]/g, "");
     if (wName === tag || wName.includes(tag) || tag.includes(wName)) return true;
-    if (tag === "jago" && wName.includes("jago")) return true;
+    if (
+      ["kas", "kaskeluarga", "keluarga", "bersama", "shared"].includes(tag) &&
+      (w.isShared || w.type === "shared")
+    ) {
+      return true;
+    }
+    if (
+      ["bank", "jago", "bca", "bri", "mandiri", "bni", "bsi", "rekening"].includes(tag) &&
+      (w.type === "bank" || wName === "bank")
+    ) {
+      return true;
+    }
     if (["cash", "tunai"].includes(tag) && (w.type === "cash" || wName.includes("tunai"))) {
       return true;
     }
@@ -39,58 +49,112 @@ export function matchWalletByKeyword<T extends { id: number; name: string; type:
 }
 
 /**
- * Mencatat transaksi dari hasil parsing pesan cepat (mendukung backdate)
+ * Mengambil seluruh dompet yang bisa diakses user: 4 dompet pribadi + Kas Keluarga (jika tergabung)
+ */
+export async function getAccessibleWallets(userId: number, householdId?: number | null) {
+  const rows = await db
+    .select()
+    .from(wallets)
+    .where(
+      householdId
+        ? and(
+            eq(wallets.isArchived, false),
+            or(
+              and(eq(wallets.userId, userId), eq(wallets.isShared, false)),
+              and(eq(wallets.householdId, householdId), eq(wallets.isShared, true))
+            )
+          )
+        : and(
+            eq(wallets.userId, userId),
+            eq(wallets.isShared, false),
+            eq(wallets.isArchived, false)
+          )
+    );
+
+  // Urutkan: dompet pribadi sesuai ID, lalu Kas Keluarga di akhir (atau terpisah sesuai kebutuhan)
+  return [...rows].sort((a, b) => {
+    if (a.isShared !== b.isShared) return a.isShared ? 1 : -1;
+    return a.id - b.id;
+  });
+}
+
+/**
+ * Mengambil seluruh kategori yang bisa diakses user: Kategori Gabungan Keluarga dulu, lalu Kategori Pribadi
+ */
+export async function getAccessibleCategories(
+  userId: number,
+  kind: "expense" | "income",
+  householdId?: number | null
+) {
+  const rows = await db
+    .select()
+    .from(categories)
+    .where(
+      householdId
+        ? and(
+            eq(categories.kind, kind),
+            eq(categories.isArchived, false),
+            or(
+              and(eq(categories.householdId, householdId), eq(categories.isShared, true)),
+              and(eq(categories.userId, userId), eq(categories.isShared, false))
+            )
+          )
+        : and(
+            eq(categories.userId, userId),
+            eq(categories.kind, kind),
+            eq(categories.isShared, false),
+            eq(categories.isArchived, false)
+          )
+    );
+
+  // Prioritaskan Kategori Gabungan Keluarga di paling atas agar langsung terlihat & cocok duluan
+  return [...rows].sort((a, b) => {
+    if (a.isShared !== b.isShared) return a.isShared ? -1 : 1;
+    return a.id - b.id;
+  });
+}
+
+/**
+ * Mencatat transaksi dari hasil parsing pesan cepat (mendukung backdate, @kas, & kategori gabungan keluarga)
  */
 export async function createQuickTransaction(
   userId: number,
   parsed: ParsedTransaction,
   defaultWalletId?: number | null,
-  timezone: string = "Asia/Jakarta"
+  timezone: string = "Asia/Jakarta",
+  householdId?: number | null
 ) {
-  // Ambil dompet & kategori secara paralel (1 roundtrip paralel ke Neon)
-  const [userWallets, userCategories] = await Promise.all([
-    db
-      .select()
-      .from(wallets)
-      .where(and(eq(wallets.userId, userId), eq(wallets.isArchived, false))),
-    db
-      .select()
-      .from(categories)
-      .where(
-        and(
-          eq(categories.userId, userId),
-          eq(categories.kind, parsed.type),
-          eq(categories.isArchived, false)
-        )
-      ),
+  const [accessibleWallets, accessibleCategories] = await Promise.all([
+    getAccessibleWallets(userId, householdId),
+    getAccessibleCategories(userId, parsed.type, householdId),
   ]);
 
-  if (userWallets.length === 0) {
+  if (accessibleWallets.length === 0) {
     throw new Error("Kamu belum memiliki dompet aktif. Ketik /start untuk inisialisasi.");
   }
 
   // 1. Tentukan dompet yang dipakai
   let targetWallet = defaultWalletId
-    ? userWallets.find((w) => w.id === defaultWalletId)
+    ? accessibleWallets.find((w) => w.id === defaultWalletId)
     : undefined;
 
   if (parsed.walletName) {
-    const matched = matchWalletByKeyword(userWallets, parsed.walletName);
+    const matched = matchWalletByKeyword(accessibleWallets, parsed.walletName);
     if (matched) {
       targetWallet = matched;
     }
   }
 
   if (!targetWallet) {
-    targetWallet = userWallets[0];
+    targetWallet = accessibleWallets.find((w) => !w.isShared) || accessibleWallets[0];
   }
 
   if (!targetWallet) {
     throw new Error("Dompet tidak ditemukan.");
   }
 
-  // 2. Deteksi otomatis kategori berdasarkan kata kunci di catatan
-  let matchedCategory = userCategories.find((cat) => {
+  // 2. Deteksi otomatis kategori (prioritaskan Kategori Gabungan Keluarga: Uang Makan, Uang Kos, dll.)
+  let matchedCategory = accessibleCategories.find((cat) => {
     if (!cat.keywords || cat.keywords.length === 0) return false;
     const lowerNote = parsed.note.toLowerCase();
     return cat.keywords.some((kw) => lowerNote.includes(kw.toLowerCase()));
@@ -98,11 +162,16 @@ export async function createQuickTransaction(
 
   if (!matchedCategory) {
     matchedCategory =
-      userCategories.find((cat) => cat.name.toLowerCase().includes("lain")) ||
-      userCategories[0];
+      accessibleCategories.find((cat) => !cat.isShared && cat.name.toLowerCase().includes("lain")) ||
+      accessibleCategories[0];
   }
 
-  // 3. Tentukan waktu transaksi (hari ini atau backdate)
+  // 3. Tentukan apakah transaksi masuk lingkup bersama (Kategori Gabungan ATAU memakai Kas Keluarga)
+  const isShared = Boolean(
+    householdId && (targetWallet.isShared || matchedCategory?.isShared)
+  );
+
+  // 4. Tentukan waktu transaksi (hari ini atau backdate)
   let occurredAt = new Date();
   let effectiveDate = getTodayDate(timezone);
   let isBackdated = false;
@@ -117,11 +186,13 @@ export async function createQuickTransaction(
     isBackdated = true;
   }
 
-  // 4. Simpan ke database
+  // 5. Simpan ke database
   const [created] = await db
     .insert(transactions)
     .values({
       userId,
+      householdId: isShared ? householdId! : null,
+      isShared,
       walletId: targetWallet.id,
       categoryId: matchedCategory?.id ?? null,
       type: parsed.type,
@@ -139,32 +210,45 @@ export async function createQuickTransaction(
   return {
     transaction: created,
     walletName: targetWallet.name,
+    isSharedWallet: targetWallet.isShared,
     categoryName: matchedCategory ? `${matchedCategory.emoji} ${matchedCategory.name}` : "📁 Umum",
+    isSharedCategory: Boolean(matchedCategory?.isShared),
+    isShared,
     effectiveDate,
     isBackdated,
   };
 }
 
 /**
- * Mendapatkan daftar saldo seluruh dompet milik user (dioptimalkan: 2 query paralel, bebas N+1)
+ * Mendapatkan daftar saldo 4 dompet pribadi user + saldo Kas Keluarga (jika tergabung) dalam 2 query paralel
  */
-export async function getUserBalances(userId: number) {
-  const [userWallets, txSums] = await Promise.all([
-    db
-      .select()
-      .from(wallets)
-      .where(and(eq(wallets.userId, userId), eq(wallets.isArchived, false))),
-    db
-      .select({
-        walletId: transactions.walletId,
-        toWalletId: transactions.toWalletId,
-        type: transactions.type,
-        total: sql<string>`COALESCE(SUM(${transactions.amount}), 0)`,
-      })
-      .from(transactions)
-      .where(and(eq(transactions.userId, userId), isNull(transactions.deletedAt)))
-      .groupBy(transactions.walletId, transactions.toWalletId, transactions.type),
-  ]);
+export async function getUserBalances(userId: number, householdId?: number | null) {
+  const allWallets = await getAccessibleWallets(userId, householdId);
+  const sharedWallet = allWallets.find((w) => w.isShared) || null;
+  const personalWallets = allWallets.filter((w) => !w.isShared);
+
+  // Agregasi seluruh transaksi milik user + seluruh transaksi anggota lain yang menyentuh Kas Keluarga
+  const txFilter = sharedWallet
+    ? and(
+        isNull(transactions.deletedAt),
+        or(
+          eq(transactions.userId, userId),
+          eq(transactions.walletId, sharedWallet.id),
+          eq(transactions.toWalletId, sharedWallet.id)
+        )
+      )
+    : and(eq(transactions.userId, userId), isNull(transactions.deletedAt));
+
+  const txSums = await db
+    .select({
+      walletId: transactions.walletId,
+      toWalletId: transactions.toWalletId,
+      type: transactions.type,
+      total: sql<string>`COALESCE(SUM(${transactions.amount}), 0)`,
+    })
+    .from(transactions)
+    .where(txFilter)
+    .groupBy(transactions.walletId, transactions.toWalletId, transactions.type);
 
   const deltaMap = new Map<number, number>();
   for (const row of txSums) {
@@ -183,44 +267,48 @@ export async function getUserBalances(userId: number) {
     }
   }
 
-  const balances: Array<{
-    id: number;
-    name: string;
-    type: string;
-    balance: number;
-  }> = [];
-
   let grandTotal = 0;
-
-  // Urutkan konsisten berdasarkan ID dompet
-  const sortedWallets = [...userWallets].sort((a, b) => a.id - b.id);
-
-  for (const w of sortedWallets) {
+  const balances = personalWallets.map((w) => {
     const currentBalance = w.initialBalance + (deltaMap.get(w.id) || 0);
     grandTotal += currentBalance;
-
-    balances.push({
+    return {
       id: w.id,
       name: w.name,
       type: w.type,
+      isShared: false,
       balance: currentBalance,
-    });
-  }
+    };
+  });
 
-  return { wallets: balances, grandTotal };
+  const sharedBalance = sharedWallet
+    ? {
+        id: sharedWallet.id,
+        name: sharedWallet.name,
+        type: sharedWallet.type,
+        isShared: true,
+        balance: sharedWallet.initialBalance + (deltaMap.get(sharedWallet.id) || 0),
+      }
+    : null;
+
+  return {
+    wallets: balances,
+    grandTotal,
+    sharedWallet: sharedBalance,
+  };
 }
 
 /**
- * Menyesuaikan saldo dompet agar sama persis dengan saldo riil saat ini
- * (Mencatat selisih sebagai transaksi tipe 'adjustment' sehingga tidak merusak laporan masuk/keluar)
+ * Menyesuaikan saldo dompet (pribadi maupun Kas Keluarga) agar sama persis dengan saldo riil
  */
 export async function adjustWalletBalance(
   userId: number,
   walletId: number,
-  targetBalance: number
+  targetBalance: number,
+  householdId?: number | null
 ) {
-  const { wallets: userBalances } = await getUserBalances(userId);
-  const targetWallet = userBalances.find((w) => w.id === walletId);
+  const { wallets: userBalances, sharedWallet } = await getUserBalances(userId, householdId);
+  const allItems = sharedWallet ? [...userBalances, sharedWallet] : userBalances;
+  const targetWallet = allItems.find((w) => w.id === walletId);
 
   if (!targetWallet) {
     throw new Error("Dompet tidak ditemukan.");
@@ -232,6 +320,7 @@ export async function adjustWalletBalance(
   if (delta === 0) {
     return {
       walletName: targetWallet.name,
+      isShared: targetWallet.isShared,
       previousBalance: targetWallet.balance,
       newBalance: cleanTarget,
       delta: 0,
@@ -243,6 +332,8 @@ export async function adjustWalletBalance(
     .insert(transactions)
     .values({
       userId,
+      householdId: targetWallet.isShared && householdId ? householdId : null,
+      isShared: targetWallet.isShared,
       walletId: targetWallet.id,
       type: "adjustment",
       amount: delta,
@@ -253,11 +344,80 @@ export async function adjustWalletBalance(
 
   return {
     walletName: targetWallet.name,
+    isShared: targetWallet.isShared,
     previousBalance: targetWallet.balance,
     newBalance: cleanTarget,
     delta,
     transaction: created || null,
   };
+}
+
+/**
+ * Setor / patungan dari dompet pribadi ke dompet bersama Kas Keluarga
+ */
+export async function contributeToFamilyFund(
+  userId: number,
+  householdId: number,
+  fromWalletId: number,
+  amount: number,
+  note?: string
+) {
+  const allWallets = await getAccessibleWallets(userId, householdId);
+  const fromWallet = allWallets.find((w) => w.id === fromWalletId && !w.isShared);
+  const kasWallet = allWallets.find((w) => w.isShared);
+
+  if (!fromWallet) {
+    throw new Error("Dompet sumber pribadi tidak ditemukan.");
+  }
+  if (!kasWallet) {
+    throw new Error("Kas Keluarga belum tersedia.");
+  }
+
+  const cleanAmount = Math.round(amount);
+  const [tx] = await db
+    .insert(transactions)
+    .values({
+      userId,
+      householdId,
+      isShared: true,
+      walletId: fromWallet.id,
+      toWalletId: kasWallet.id,
+      type: "transfer",
+      amount: cleanAmount,
+      note: note || `Setor ke ${kasWallet.name} dari ${fromWallet.name}`,
+      source: "transfer",
+    })
+    .returning();
+
+  return {
+    transaction: tx || null,
+    fromName: fromWallet.name,
+    toName: kasWallet.name,
+    amount: cleanAmount,
+  };
+}
+
+/**
+ * Menghitung total pengeluaran gabungan keluarga untuk hari ini (dipakai di Rekap Malam)
+ */
+export async function getFamilyTodaySharedExpense(
+  householdId: number,
+  timezone: string = "Asia/Jakarta"
+): Promise<number> {
+  const today = getTodayDate(timezone);
+  const [res] = await db
+    .select({ total: sql<string>`COALESCE(SUM(${transactions.amount}), 0)` })
+    .from(transactions)
+    .where(
+      and(
+        eq(transactions.householdId, householdId),
+        eq(transactions.isShared, true),
+        eq(transactions.type, "expense"),
+        sql`DATE(${transactions.occurredAt} AT TIME ZONE ${timezone}) = ${today}::date`,
+        isNull(transactions.deletedAt)
+      )
+    );
+  return Number(res?.total || 0);
 }
 
 /**
@@ -273,6 +433,7 @@ export async function getTodaySummary(userId: number, timezone: string = "Asia/J
         type: transactions.type,
         amount: transactions.amount,
         note: transactions.note,
+        isShared: transactions.isShared,
         walletName: wallets.name,
         categoryEmoji: categories.emoji,
       })
@@ -321,7 +482,8 @@ export async function getTodaySummary(userId: number, timezone: string = "Asia/J
 export async function getRecentTransactions(
   userId: number,
   limitCount: number = 8,
-  timezone: string = "Asia/Jakarta"
+  timezone: string = "Asia/Jakarta",
+  householdId?: number | null
 ) {
   const [rows, allWallets] = await Promise.all([
     db
@@ -330,6 +492,7 @@ export async function getRecentTransactions(
         type: transactions.type,
         amount: transactions.amount,
         note: transactions.note,
+        isShared: transactions.isShared,
         walletId: transactions.walletId,
         toWalletId: transactions.toWalletId,
         walletName: wallets.name,
@@ -343,7 +506,7 @@ export async function getRecentTransactions(
       .where(and(eq(transactions.userId, userId), isNull(transactions.deletedAt)))
       .orderBy(desc(transactions.occurredAt), desc(transactions.id))
       .limit(limitCount),
-    db.select().from(wallets).where(eq(wallets.userId, userId)),
+    getAccessibleWallets(userId, householdId),
   ]);
 
   const walletMap = new Map(allWallets.map((w) => [w.id, w.name]));
@@ -355,16 +518,43 @@ export async function getRecentTransactions(
 }
 
 /**
- * Mengubah kategori pada transaksi tertentu
+ * Mengubah kategori pada transaksi tertentu (otomatis memperbarui flag isShared jika pindah ke/dari kategori gabungan)
  */
 export async function updateTransactionCategory(
   transactionId: number,
   userId: number,
-  categoryId: number
+  categoryId: number,
+  householdId?: number | null
 ) {
+  const [catRows, txRows] = await Promise.all([
+    db.select().from(categories).where(eq(categories.id, categoryId)).limit(1),
+    db
+      .select({ walletId: transactions.walletId })
+      .from(transactions)
+      .where(and(eq(transactions.id, transactionId), eq(transactions.userId, userId)))
+      .limit(1),
+  ]);
+
+  const cat = catRows[0];
+  let walletIsShared = false;
+  if (txRows[0]) {
+    const [w] = await db
+      .select({ isShared: wallets.isShared })
+      .from(wallets)
+      .where(eq(wallets.id, txRows[0].walletId))
+      .limit(1);
+    walletIsShared = Boolean(w?.isShared);
+  }
+
+  const nextShared = Boolean(householdId && (cat?.isShared || walletIsShared));
+
   const [updated] = await db
     .update(transactions)
-    .set({ categoryId })
+    .set({
+      categoryId,
+      isShared: nextShared,
+      householdId: nextShared ? householdId! : null,
+    })
     .where(
       and(
         eq(transactions.id, transactionId),
@@ -375,6 +565,56 @@ export async function updateTransactionCategory(
     .returning();
 
   return updated;
+}
+
+/**
+ * Mengubah dompet pada transaksi tertentu (otomatis memperbarui isShared jika pindah ke/dari Kas Keluarga)
+ */
+export async function updateTransactionWallet(
+  transactionId: number,
+  userId: number,
+  walletId: number,
+  householdId?: number | null
+) {
+  const [walletRows, txRows] = await Promise.all([
+    db.select().from(wallets).where(eq(wallets.id, walletId)).limit(1),
+    db
+      .select({ categoryId: transactions.categoryId })
+      .from(transactions)
+      .where(and(eq(transactions.id, transactionId), eq(transactions.userId, userId)))
+      .limit(1),
+  ]);
+
+  const w = walletRows[0];
+  let catIsShared = false;
+  if (txRows[0]?.categoryId) {
+    const [c] = await db
+      .select({ isShared: categories.isShared })
+      .from(categories)
+      .where(eq(categories.id, txRows[0].categoryId))
+      .limit(1);
+    catIsShared = Boolean(c?.isShared);
+  }
+
+  const nextShared = Boolean(householdId && (w?.isShared || catIsShared));
+
+  const [updated] = await db
+    .update(transactions)
+    .set({
+      walletId,
+      isShared: nextShared,
+      householdId: nextShared ? householdId! : null,
+    })
+    .where(
+      and(
+        eq(transactions.id, transactionId),
+        eq(transactions.userId, userId),
+        isNull(transactions.deletedAt)
+      )
+    )
+    .returning();
+
+  return { updated, wallet: w };
 }
 
 /**
@@ -393,7 +633,6 @@ export async function deleteTransaction(transactionId: number, userId: number) {
     )
     .returning();
 
-  // Jika transaksi yang dihapus adalah ongkos absensi, bersihkan transportCost pada tabel attendances
   if (deleted && deleted.source === "attendance" && deleted.note) {
     const dateMatch = deleted.note.match(/\((\d{4}-\d{2}-\d{2})\)/);
     if (dateMatch && dateMatch[1]) {
@@ -408,22 +647,20 @@ export async function deleteTransaction(transactionId: number, userId: number) {
 }
 
 /**
- * Transfer saldo antar dompet (mendukung pencarian nama dompet fuzzy)
+ * Transfer saldo antar dompet (mendukung dompet pribadi & Kas Keluarga)
  */
 export async function transferFunds(
   userId: number,
   fromWalletName: string,
   toWalletName: string,
   amount: number,
-  note?: string
+  note?: string,
+  householdId?: number | null
 ) {
-  const userWallets = await db
-    .select()
-    .from(wallets)
-    .where(and(eq(wallets.userId, userId), eq(wallets.isArchived, false)));
+  const allWallets = await getAccessibleWallets(userId, householdId);
 
-  const fromWallet = matchWalletByKeyword(userWallets, fromWalletName);
-  const toWallet = matchWalletByKeyword(userWallets, toWalletName);
+  const fromWallet = matchWalletByKeyword(allWallets, fromWalletName);
+  const toWallet = matchWalletByKeyword(allWallets, toWalletName);
 
   if (!fromWallet) {
     throw new Error(`Dompet sumber "${fromWalletName}" tidak ditemukan.`);
@@ -435,10 +672,14 @@ export async function transferFunds(
     throw new Error("Dompet asal dan tujuan tidak boleh sama.");
   }
 
+  const touchesShared = Boolean(householdId && (fromWallet.isShared || toWallet.isShared));
+
   const [tx] = await db
     .insert(transactions)
     .values({
       userId,
+      householdId: touchesShared ? householdId! : null,
+      isShared: touchesShared,
       walletId: fromWallet.id,
       toWalletId: toWallet.id,
       type: "transfer",
@@ -453,6 +694,7 @@ export async function transferFunds(
     fromName: fromWallet.name,
     toName: toWallet.name,
     amount,
+    isShared: touchesShared,
   };
 }
 
@@ -470,6 +712,7 @@ export async function getMonthlyCategoryReport(
       type: transactions.type,
       amount: transactions.amount,
       note: transactions.note,
+      isShared: transactions.isShared,
       categoryName: categories.name,
       categoryEmoji: categories.emoji,
       occurredAt: transactions.occurredAt,
@@ -533,7 +776,8 @@ export async function getMonthlyCategoryReport(
 export async function generateTransactionsCsv(
   userId: number,
   periodMonth?: string,
-  timezone: string = "Asia/Jakarta"
+  timezone: string = "Asia/Jakarta",
+  householdId?: number | null
 ): Promise<string> {
   const whereConditions = [
     eq(transactions.userId, userId),
@@ -554,6 +798,7 @@ export async function generateTransactionsCsv(
         type: transactions.type,
         amount: transactions.amount,
         note: transactions.note,
+        isShared: transactions.isShared,
         walletName: wallets.name,
         toWalletId: transactions.toWalletId,
         categoryName: categories.name,
@@ -563,13 +808,12 @@ export async function generateTransactionsCsv(
       .leftJoin(categories, eq(transactions.categoryId, categories.id))
       .where(and(...whereConditions))
       .orderBy(sql`${transactions.occurredAt} DESC`),
-    db.select().from(wallets).where(eq(wallets.userId, userId)),
+    getAccessibleWallets(userId, householdId),
   ]);
 
   const walletMap = new Map(allWallets.map((w) => [w.id, w.name]));
 
-  // UTF-8 BOM agar karakter langsung terbaca rapi di Excel Windows
-  let csv = "\uFEFFID,Tanggal,Tipe,Nominal,Catatan,Kategori,Dompet,Dompet Tujuan\n";
+  let csv = "\uFEFFID,Tanggal,Lingkup,Tipe,Nominal,Catatan,Kategori,Dompet,Dompet Tujuan\n";
 
   for (const t of txList) {
     const cleanNote = (t.note || "").replace(/"/g, '""');
@@ -578,7 +822,8 @@ export async function generateTransactionsCsv(
     const cleanToWallet = t.toWalletId
       ? (walletMap.get(t.toWalletId) || "").replace(/"/g, '""')
       : "";
-    csv += `${t.id},"${t.date}","${t.type}",${t.amount},"${cleanNote}","${cleanCat}","${cleanWallet}","${cleanToWallet}"\n`;
+    const scope = t.isShared ? "Keluarga" : "Pribadi";
+    csv += `${t.id},"${t.date}","${scope}","${t.type}",${t.amount},"${cleanNote}","${cleanCat}","${cleanWallet}","${cleanToWallet}"\n`;
   }
 
   return csv;
