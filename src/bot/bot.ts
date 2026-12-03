@@ -12,6 +12,9 @@ import {
   updateUserSettings,
   updateUserFamilyRole,
   createCustomCategory,
+  createPersonalAllocationWallet,
+  renamePersonalAllocationWallet,
+  archivePersonalAllocationWallet,
 } from "./modules/user.js";
 import {
   getHouseholdById,
@@ -71,6 +74,8 @@ import {
   getTransferFromKeyboard,
   getTransferToKeyboard,
   getTransferAmountKeyboard,
+  getManageWalletsKeyboard,
+  getEditWalletDetailKeyboard,
   getSetGajiBaseKeyboard,
   getSetGajiAllowanceKeyboard,
   getSetGajiPaydayKeyboard,
@@ -127,6 +132,7 @@ import {
 } from "../lib/date.js";
 import {
   escapeHtml,
+  extractEmojiAndName,
   getWalletIcon,
   getFamilyRoleLabel,
   getFamilyRoleShort,
@@ -140,7 +146,7 @@ export const BOT_COMMANDS = [
   { command: "menu", description: "🏠 Dashboard Keluarga & Kerja" },
   { command: "absen", description: "🚗 Absen Kerja & Kalender" },
   { command: "keluarga", description: "👨‍👩‍👧 Ringkasan Keluarga & Kas Bersama" },
-  { command: "saldo", description: "💳 Saldo 4 Dompet & Kas Keluarga" },
+  { command: "saldo", description: "💳 Saldo Alokasi Uang & Kas Keluarga" },
   { command: "tabungan", description: "🎯 Target Tabungan Keluarga & Pribadi" },
   { command: "gajian", description: "💰 Info & Bagi Pos Gajian" },
   { command: "bantuan", description: "📖 Panduan Singkat" },
@@ -205,8 +211,12 @@ async function buildDashboardHtml(user: {
   for (let i = 0; i < balancesRes.wallets.length; i += 2) {
     const a = balancesRes.wallets[i];
     const b = balancesRes.wallets[i + 1];
-    const left = a ? `${getWalletIcon(a.type)} ${escapeHtml(a.name)}: ${formatCompactRupiah(a.balance)}` : "";
-    const right = b ? `${getWalletIcon(b.type)} ${escapeHtml(b.name)}: ${formatCompactRupiah(b.balance)}` : "";
+    const left = a
+      ? `${getWalletIcon(a.type, a.emoji)} ${escapeHtml(a.name)}: ${formatCompactRupiah(a.balance)}`
+      : "";
+    const right = b
+      ? `${getWalletIcon(b.type, b.emoji)} ${escapeHtml(b.name)}: ${formatCompactRupiah(b.balance)}`
+      : "";
     walletLines.push(`   ${left}${right ? ` • ${right}` : ""}`);
   }
 
@@ -214,7 +224,7 @@ async function buildDashboardHtml(user: {
     `🏠 <b>DASHBOARD KELUARGA &amp; KERJA</b>\n` +
     `📅 ${formatDisplayDate(summary.today, user.timezone)}\n\n` +
     `🚗 <b>Absen Hari Ini:</b> ${getAttendanceBadge(summary.attendanceStatus)} (<b>${est.daysWorked} hari</b> bulan ini)\n\n` +
-    `👤 <b>Saldo Pribadiku${escapeHtml(roleTag)}:</b> ${formatRupiah(balancesRes.grandTotal)}\n` +
+    `👤 <b>Alokasi Uangku${escapeHtml(roleTag)}:</b> ${formatRupiah(balancesRes.grandTotal)}\n` +
     `${walletLines.join("\n")}\n`;
 
   if (balancesRes.sharedWallet && famOverview) {
@@ -245,7 +255,7 @@ async function buildDashboardHtml(user: {
     html += `\n🎯 <b>Tabungan:</b> ${formatRupiah(goalsRes.totalSaved)} (${goalsRes.goals.length} target)`;
   }
 
-  html += `\n\n<i>Tap tombol di bawah atau ketik langsung (mis. <code>makan 30rb @kas</code> atau <code>kopi 18rb @bank</code>):</i>`;
+  html += `\n\n<i>Tap tombol di bawah atau ketik langsung (mis. <code>makan 30rb @kas</code> atau <code>kopi 18rb @jajan</code>):</i>`;
   return html;
 }
 
@@ -277,30 +287,54 @@ async function buildSaldoView(user: {
     user.householdId
   );
 
-  let html = "💳 <b>SALDO DOMPET PRIBADI &amp; KAS KELUARGA</b>\n\n";
+  let html = "💳 <b>SALDO ALOKASI UANG &amp; KAS KELUARGA</b>\n\n";
   for (const w of userWallets) {
     const defBadge = w.id === user.defaultWalletId ? " <i>(Default)</i>" : "";
-    html += `${getWalletIcon(w.type)} <b>${escapeHtml(w.name)}</b>${defBadge}: ${formatRupiah(w.balance)}\n`;
+    html += `${getWalletIcon(w.type, w.emoji)} <b>${escapeHtml(w.name)}</b>${defBadge}: ${formatRupiah(w.balance)}\n`;
   }
-  html += `━━━━━━━━━━━━━━━\n💰 <b>Total Saldo Pribadi:</b> ${formatRupiah(grandTotal)}`;
+  html += `━━━━━━━━━━━━━━━\n💰 <b>Total Alokasi Pribadi:</b> ${formatRupiah(grandTotal)}`;
 
   if (sharedWallet) {
     html +=
       `\n\n🏠 <b>${escapeHtml(sharedWallet.name)} (Bersama):</b> ${formatRupiah(sharedWallet.balance)}\n` +
-      `<i>Saldo ini dapat dipakai &amp; diisi bersama oleh Suami dan Istri.</i>`;
+      `<i>Pos bersama ini dapat dipakai &amp; diisi oleh Suami dan Istri.</i>`;
   }
 
   const kb = new InlineKeyboard()
     .text("⚖️ Sesuaikan Saldo", "flow:adj:start")
-    .text("🔄 Pindah Saldo", "flow:tr:start")
+    .text("🔄 Pindah Antar Pos", "flow:tr:start")
     .row();
 
   if (sharedWallet) {
-    kb.text("🤝 Setor ke Kas Keluarga", "flow:kas:start").row();
+    kb.text("🤝 Setor Kas Keluarga", "flow:kas:start")
+      .text("🗂️ Kelola Pos Alokasi", "flow:wal:manage")
+      .row();
+  } else {
+    kb.text("🗂️ Kelola Pos Alokasi", "flow:wal:manage").row();
   }
   kb.text("🔙 Dashboard Utama", "act:dashboard");
 
   return { html, kb };
+}
+
+async function buildManageWalletsView(user: {
+  id: number;
+  defaultWalletId?: number | null;
+}) {
+  const { wallets: userWallets } = await getUserBalances(user.id, null);
+  let html =
+    `🗂️ <b>KELOLA POS ALOKASI UANG</b>\n\n` +
+    `Atur kategori alokasi uang pribadimu di bawah (klik pos untuk ubah nama/emoji, jadikan default, atau hapus):\n\n`;
+
+  for (const w of userWallets) {
+    const defBadge = w.id === user.defaultWalletId ? " ⭐ <i>(Default)</i>" : "";
+    html += `${getWalletIcon(w.type, w.emoji)} <b>${escapeHtml(w.name)}</b>${defBadge}: ${formatRupiah(w.balance)}\n`;
+  }
+
+  return {
+    html,
+    kb: getManageWalletsKeyboard(userWallets, user.defaultWalletId),
+  };
 }
 
 async function buildKeluargaView(
@@ -774,7 +808,7 @@ async function buildSettingsView(user: {
   const html =
     `⚙️ <b>PENGATURAN PENGGUNA</b>\n\n` +
     `👤 <b>Peran:</b> ${escapeHtml(getFamilyRoleLabel(user.familyRole, user.firstName))}\n` +
-    `💳 <b>Dompet Default:</b> ${defWallet ? `${getWalletIcon(defWallet.type)} ${escapeHtml(defWallet.name)}` : "-"}\n` +
+    `💳 <b>Pos Alokasi Default:</b> ${defWallet ? `${getWalletIcon(defWallet.type, defWallet.emoji)} ${escapeHtml(defWallet.name)}` : "-"}\n` +
     `💑 <b>Info Ringan ke Pasangan (Transaksi Gabungan):</b> ${partnerOn ? "Aktif ✅" : "Nonaktif 🔕"}\n` +
     `🌅 <b>Pengingat Absen Pagi (07:30 WIB):</b> ${morningOn ? "Aktif ✅" : "Nonaktif 🔕"}\n` +
     `📅 <b>Jadwal Hari Absen:</b> ${daysLabel}\n` +
@@ -909,7 +943,7 @@ export function createBot() {
         await ctx.reply(
           `🎉 <b>Selamat Datang di ${escapeHtml(joinRes.household.name)}!</b>\n\n` +
             `Akunmu telah terhubung sebagai <b>${escapeHtml(getFamilyRoleLabel(user.familyRole, user.firstName))}</b>.\n` +
-            `4 dompet pribadimu (<b>Tunai, Bank, E-Wallet, Lain-lain</b>) dan <b>🏠 Kas Keluarga</b> sudah siap dipakai!`,
+            `4 pos alokasi pribadimu (<b>Harian &amp; Transport, Kebutuhan &amp; Tagihan, Tabungan, Jajan &amp; Lainnya</b>) dan <b>🏠 Kas Keluarga</b> sudah siap dipakai!`,
           { parse_mode: "HTML" }
         );
       } catch (err: any) {
@@ -930,7 +964,7 @@ export function createBot() {
       await ctx.reply(
         `🎉 <b>Selamat Datang di ${escapeHtml(preJoined.household.name)}!</b>\n\n` +
           `Akunmu otomatis terdaftar sebagai <b>${escapeHtml(getFamilyRoleLabel(user.familyRole, user.firstName))}</b>.\n` +
-          `4 dompet pribadimu (<b>Tunai, Bank, E-Wallet, Lain-lain</b>) dan <b>🏠 Kas Keluarga</b> siap dipakai!`,
+          `4 pos alokasi pribadimu (<b>Harian &amp; Transport, Kebutuhan &amp; Tagihan, Tabungan, Jajan &amp; Lainnya</b>) dan <b>🏠 Kas Keluarga</b> siap dipakai!`,
         { parse_mode: "HTML" }
       );
     }
@@ -1108,12 +1142,12 @@ export function createBot() {
       `• <b>🚗 Absen Kerja:</b> 1-tap Berangkat / Tidak Masuk + Kalender &amp; Absen Susulan.\n` +
       `• <b>💸 Catat Uang:</b> pilih kategori (<b>🍽️ Uang Makan</b>, <b>🏠 Uang Kos</b>, atau pribadi) lalu tap/ketik nominal.\n` +
       `• <b>👨‍👩‍👧 Keluarga:</b> hubungkan Suami–Istri, pantau <b>🏠 Kas Keluarga</b>, laporan gabungan, &amp; tambah kategori gabungan.\n` +
-      `• <b>💳 Saldo &amp; Gaji:</b> cek/sesuaikan 4 dompet (<b>Tunai, Bank, E-Wallet, Lain-lain</b>), <b>🎯 Tabungan</b>, &amp; <b>💰 Bagi Gajian</b>.\n\n` +
+      `• <b>💳 Saldo &amp; Gaji:</b> cek/kelola pos alokasi uang (<b>Harian &amp; Transport, Kebutuhan &amp; Tagihan, Tabungan, Jajan &amp; Lainnya</b>), <b>🎯 Tabungan</b>, &amp; <b>💰 Bagi Gajian</b>.\n\n` +
       `⚡ <b>Ketik Cepat (Opsional):</b>\n` +
       `• <code>uang makan 35rb @kas</code> <i>(potong Kas Keluarga)</i>\n` +
-      `• <code>uang kos 800rb @bank</code> <i>(masuk kategori gabungan, bayar dari Bank)</i>\n` +
-      `• <code>kopi 18rb @ewallet</code> <i>(pengeluaran pribadi)</i>\n` +
-      `• <code>kemarin parkir 5rb @tunai</code> <i>(otomatis tercatat kemarin)</i>`;
+      `• <code>uang kos 800rb @kebutuhan</code> <i>(pos Kebutuhan &amp; Tagihan)</i>\n` +
+      `• <code>kopi 18rb @jajan</code> <i>(pos Jajan &amp; Lainnya)</i>\n` +
+      `• <code>kemarin parkir 5rb @harian</code> <i>(otomatis tercatat kemarin)</i>`;
 
     const kb = new InlineKeyboard().text("🏠 Buka Dashboard", "act:dashboard");
     await ctx.reply(help, { parse_mode: "HTML", reply_markup: kb });
@@ -1909,8 +1943,50 @@ export function createBot() {
       return;
     }
 
+    // 2Q. Tambah Pos Alokasi Uang Pribadi: [WAL_ADD]
+    if (replyTo.includes("[WAL_ADD]")) {
+      const { emoji, name } = extractEmojiAndName(text, "💳");
+      if (!name) {
+        await ctx.reply("❌ Nama pos tidak boleh kosong. Contoh: <code>🕌 Sedekah</code>", {
+          parse_mode: "HTML",
+        });
+        return;
+      }
+      await createPersonalAllocationWallet(user.id, emoji, name);
+      const { html, kb } = await buildManageWalletsView(user);
+      await ctx.reply(
+        `✅ <b>Pos Alokasi Baru "${emoji} ${escapeHtml(name)}" Ditambahkan!</b>\n\n${html}`,
+        { parse_mode: "HTML", reply_markup: kb }
+      );
+      return;
+    }
+
+    // 2R. Ubah Nama & Emoji Pos Alokasi Pribadi: [WAL_RENAME:id]
+    if (replyTo.includes("[WAL_RENAME:")) {
+      const match = replyTo.match(/\[WAL_RENAME:(\d+)\]/);
+      const walletId = parseInt(match?.[1] || "0", 10);
+      const { emoji, name } = extractEmojiAndName(text, "💳");
+      if (!name || !walletId) {
+        await ctx.reply("❌ Nama pos tidak boleh kosong. Contoh: <code>🛵 Operasional Harian</code>", {
+          parse_mode: "HTML",
+        });
+        return;
+      }
+      try {
+        await renamePersonalAllocationWallet(user.id, walletId, emoji, name);
+        const { html, kb } = await buildManageWalletsView(user);
+        await ctx.reply(`✅ <b>Pos Alokasi Diperbarui!</b>\n\n${html}`, {
+          parse_mode: "HTML",
+          reply_markup: kb,
+        });
+      } catch (err: any) {
+        await ctx.reply(`❌ ${escapeHtml(err?.message || "Gagal mengubah pos alokasi.")}`);
+      }
+      return;
+    }
+
     // =========================================================================
-    // 3. NATURAL QUICK TRANSACTION PARSER (mendukung @kas, @bank, backdate, & kategori gabungan)
+    // 3. NATURAL QUICK TRANSACTION PARSER (mendukung @kas, @harian, @kebutuhan, @tabungan, @jajan, backdate)
     // =========================================================================
     const parsed = parseQuickTransaction(text);
     if (parsed) {
@@ -2442,7 +2518,7 @@ export function createBot() {
         `${icon}${scopeTag}\n\n` +
         `💵 <b>Nominal:</b> ${formatRupiah(amount)}\n` +
         `📂 <b>Kategori:</b> ${cat?.emoji || "📁"} ${escapeHtml(cat?.name || "-")}\n` +
-        `💳 <b>Dompet:</b> ${getWalletIcon(targetWallet.type)} ${escapeHtml(targetWallet.name)}`;
+        `💳 <b>Pos Alokasi:</b> ${getWalletIcon(targetWallet.type, targetWallet.emoji)} ${escapeHtml(targetWallet.name)}`;
 
       if (type === "expense" && catId) {
         const alert = await checkBudgetAlert(
@@ -2696,13 +2772,13 @@ export function createBot() {
       const kb = new InlineKeyboard();
       let col = 0;
       for (const w of allWallets) {
-        kb.text(`${getWalletIcon(w.type)} ${w.name}`, `flow:split:item_wset:${itemId}:${w.id}`);
+        kb.text(`${getWalletIcon(w.type, w.emoji)} ${w.name}`, `flow:split:item_wset:${itemId}:${w.id}`);
         col++;
         if (col % 2 === 0) kb.row();
       }
       if (col % 2 !== 0) kb.row();
       kb.text("🔙 Kembali", `flow:split:item:${itemId}`);
-      await safeEditMessageHtml(ctx, "💳 <b>PILIH DOMPET TUJUAN UNTUK POS INI:</b>", kb);
+      await safeEditMessageHtml(ctx, "💳 <b>PILIH POS ALOKASI TUJUAN:</b>", kb);
       return;
     }
 
@@ -2838,9 +2914,9 @@ export function createBot() {
       );
       const allItems = sharedWallet ? [...userBalances, sharedWallet] : userBalances;
 
-      let html = `⚖️ <b>SESUAIKAN SALDO DOMPET</b>\n\nPilih dompet yang ingin disamakan dengan saldo riil saat ini:\n\n`;
+      let html = `⚖️ <b>SESUAIKAN SALDO POS ALOKASI</b>\n\nPilih pos yang ingin disamakan dengan saldo riil saat ini:\n\n`;
       for (const w of allItems) {
-        html += `${getWalletIcon(w.type)} <b>${escapeHtml(w.name)}:</b> ${formatRupiah(w.balance)}\n`;
+        html += `${getWalletIcon(w.type, w.emoji)} <b>${escapeHtml(w.name)}:</b> ${formatRupiah(w.balance)}\n`;
       }
       await safeEditMessageHtml(ctx, html, getAdjustWalletSelectKeyboard(allItems));
       return;
@@ -2858,7 +2934,7 @@ export function createBot() {
 
       await safeEditMessageHtml(
         ctx,
-        `⚖️ <b>SESUAIKAN SALDO: ${escapeHtml(w?.name || "Dompet")}</b>\n` +
+        `⚖️ <b>SESUAIKAN SALDO: ${escapeHtml(w?.name || "Pos Alokasi")}</b>\n` +
           `Saldo tercatat: <b>${formatRupiah(w?.balance || 0)}</b>\n\nPilih saldo riil terbaru atau klik Custom:`,
         getAdjustWalletAmountKeyboard(walletId)
       );
@@ -2872,7 +2948,7 @@ export function createBot() {
 
       await ctx.reply(
         `✏️ <b>MASUKKAN SALDO RIIL</b> [ADJ:${walletId}]\n` +
-          `Dompet: <b>${escapeHtml(w?.name || "Dompet")}</b>\n\n` +
+          `Pos Alokasi: <b>${escapeHtml(w?.name || "Pos")}</b>\n\n` +
           `Balas pesan ini dengan jumlah uang nyata sekarang (contoh: <code>1.250.000</code>, <code>350rb</code>, atau <code>0</code>):`,
         {
           parse_mode: "HTML",
@@ -2897,8 +2973,8 @@ export function createBot() {
       const deltaStr = adj.delta > 0 ? `+${formatRupiah(adj.delta)}` : formatRupiah(adj.delta);
       await safeEditMessageHtml(
         ctx,
-        `✅ <b>Saldo Dompet Berhasil Disesuaikan!</b>\n\n` +
-          `💳 <b>Dompet:</b> ${escapeHtml(adj.walletName)}\n` +
+        `✅ <b>Saldo Pos Alokasi Berhasil Disesuaikan!</b>\n\n` +
+          `💳 <b>Pos:</b> ${escapeHtml(adj.walletName)}\n` +
           `📊 <b>Sebelum:</b> ${formatRupiah(adj.previousBalance)}\n` +
           `💰 <b>Sekarang:</b> ${formatRupiah(adj.newBalance)}\n` +
           `⚖️ <b>Selisih:</b> ${deltaStr}`,
@@ -2907,12 +2983,101 @@ export function createBot() {
       return;
     }
 
+    // -------------------------------------------------------------------------
+    // F2. KELOLA POS ALOKASI UANG (flow:wal:*)
+    // -------------------------------------------------------------------------
+
+    if (data === "flow:wal:manage") {
+      await safeAnswerCallback(ctx);
+      const { html, kb } = await buildManageWalletsView(user);
+      await safeEditMessageHtml(ctx, html, kb);
+      return;
+    }
+
+    if (data === "flow:wal:add") {
+      await safeAnswerCallback(ctx);
+      await ctx.reply(
+        `➕ <b>TAMBAH POS ALOKASI UANG BARU</b> [WAL_ADD]\n\n` +
+          `Balas pesan ini dengan emoji (opsional) &amp; nama pos baru:\n` +
+          `• <code>🕌 Sedekah</code>\n` +
+          `• <code>🎓 Pendidikan</code>\n` +
+          `• <code>🩺 Kesehatan</code>`,
+        {
+          parse_mode: "HTML",
+          reply_markup: { force_reply: true, selective: true },
+        }
+      );
+      return;
+    }
+
+    if (data.startsWith("flow:wal:item:")) {
+      await safeAnswerCallback(ctx);
+      const walletId = parseInt(data.replace("flow:wal:item:", ""), 10);
+      const { wallets: personalWallets } = await getUserBalances(user.id, null);
+      const w = personalWallets.find((item) => item.id === walletId);
+      if (!w) {
+        const { html, kb } = await buildManageWalletsView(user);
+        await safeEditMessageHtml(ctx, html, kb);
+        return;
+      }
+
+      const isDef = w.id === user.defaultWalletId;
+      const html =
+        `🗂️ <b>EDIT POS ALOKASI</b>\n\n` +
+        `• Nama Pos: ${getWalletIcon(w.type, w.emoji)} <b>${escapeHtml(w.name)}</b>\n` +
+        `• Saldo Saat Ini: <b>${formatRupiah(w.balance)}</b>\n` +
+        `• Status: ${isDef ? "⭐ Pos Default (Input Cepat)" : "Pos Biasa"}\n\n` +
+        `Pilih tindakan:`;
+
+      await safeEditMessageHtml(ctx, html, getEditWalletDetailKeyboard(w.id, isDef));
+      return;
+    }
+
+    if (data.startsWith("flow:wal:rename:")) {
+      await safeAnswerCallback(ctx);
+      const walletId = data.replace("flow:wal:rename:", "");
+      await ctx.reply(
+        `✏️ <b>UBAH NAMA &amp; EMOJI POS ALOKASI</b> [WAL_RENAME:${walletId}]\n\n` +
+          `Balas pesan ini dengan emoji (opsional) &amp; nama baru:\nContoh: <code>🛵 Operasional Kerja</code> atau <code>☕ Hiburan</code>`,
+        {
+          parse_mode: "HTML",
+          reply_markup: { force_reply: true, selective: true },
+        }
+      );
+      return;
+    }
+
+    if (data.startsWith("flow:wal:default:")) {
+      const walletId = parseInt(data.replace("flow:wal:default:", ""), 10);
+      const { user: updatedUser, wallet } = await updateUserDefaultWallet(user.id, walletId);
+      if (updatedUser) user.defaultWalletId = updatedUser.defaultWalletId;
+      await safeAnswerCallback(ctx, `Pos default: ${wallet.name}`);
+      const { html, kb } = await buildManageWalletsView(user);
+      await safeEditMessageHtml(ctx, html, kb);
+      return;
+    }
+
+    if (data.startsWith("flow:wal:del:")) {
+      const walletId = parseInt(data.replace("flow:wal:del:", ""), 10);
+      try {
+        await archivePersonalAllocationWallet(user.id, walletId);
+        const refreshed = await getUserByTelegramId(ctx.from!.id);
+        if (refreshed) user.defaultWalletId = refreshed.defaultWalletId;
+        await safeAnswerCallback(ctx, "Pos alokasi diarsipkan.");
+      } catch (err: any) {
+        await safeAnswerCallback(ctx, err?.message || "Tidak bisa menghapus pos terakhir.", true);
+      }
+      const { html, kb } = await buildManageWalletsView(user);
+      await safeEditMessageHtml(ctx, html, kb);
+      return;
+    }
+
     if (data === "flow:tr:start") {
       await safeAnswerCallback(ctx);
       const allWallets = await getAccessibleWallets(user.id, user.householdId);
       await safeEditMessageHtml(
         ctx,
-        "🔄 <b>PINDAH / TRANSFER SALDO</b>\n\nLangkah 1/3: Pilih dompet asal:",
+        "🔄 <b>PINDAH SALDO ANTAR POS</b>\n\nLangkah 1/3: Pilih pos asal:",
         getTransferFromKeyboard(allWallets)
       );
       return;
@@ -3295,14 +3460,14 @@ export function createBot() {
       const kb = new InlineKeyboard();
       let col = 0;
       for (const w of allWallets) {
-        kb.text(`${getWalletIcon(w.type)} ${w.name}`, `tx:setwal:${txId}:${w.id}`);
+        kb.text(`${getWalletIcon(w.type, w.emoji)} ${w.name}`, `tx:setwal:${txId}:${w.id}`);
         col++;
         if (col % 2 === 0) kb.row();
       }
       if (col % 2 !== 0) kb.row();
       kb.text("🏠 Menu Utama", "act:dashboard");
 
-      await safeEditMessageHtml(ctx, "💳 <b>PILIH DOMPET BARU UNTUK TRANSAKSI INI:</b>", kb);
+      await safeEditMessageHtml(ctx, "💳 <b>PILIH POS ALOKASI BARU UNTUK TRANSAKSI INI:</b>", kb);
       return;
     }
 
@@ -3317,14 +3482,14 @@ export function createBot() {
         walletId,
         user.householdId
       );
-      await safeAnswerCallback(ctx, "Dompet diperbarui!");
+      await safeAnswerCallback(ctx, "Pos alokasi diperbarui!");
 
       await safeEditMessageHtml(
         ctx,
-        `✅ <b>Dompet Transaksi Diperbarui!</b>\n\n` +
+        `✅ <b>Pos Alokasi Transaksi Diperbarui!</b>\n\n` +
           `📝 <b>Catatan:</b> ${escapeHtml(updated?.note || "-")}\n` +
           `💵 <b>Nominal:</b> ${formatRupiah(updated?.amount || 0)}\n` +
-          `💳 <b>Dompet Baru:</b> ${wallet ? `${getWalletIcon(wallet.type)} ${escapeHtml(wallet.name)}` : "-"}`,
+          `💳 <b>Pos Alokasi Baru:</b> ${wallet ? `${getWalletIcon(wallet.type, wallet.emoji)} ${escapeHtml(wallet.name)}` : "-"}`,
         getTransactionActionKeyboard(txId)
       );
       return;
@@ -3425,7 +3590,7 @@ export function createBot() {
       let col = 0;
       for (const w of personalWallets) {
         const check = w.id === user.defaultWalletId ? " ✅" : "";
-        kb.text(`${getWalletIcon(w.type)} ${w.name}${check}`, `flow:set:wsave:${w.id}`);
+        kb.text(`${getWalletIcon(w.type, w.emoji)} ${w.name}${check}`, `flow:set:wsave:${w.id}`);
         col++;
         if (col % 2 === 0) kb.row();
       }
@@ -3433,7 +3598,7 @@ export function createBot() {
       kb.text("🔙 Pengaturan", "act:settings");
       await safeEditMessageHtml(
         ctx,
-        "💳 <b>PILIH DOMPET DEFAULT PRIBADI:</b>\n\nDipakai otomatis untuk pencatatan pribadi tanpa <code>@tag</code>:",
+        "💳 <b>PILIH POS ALOKASI DEFAULT PRIBADI:</b>\n\nDipakai otomatis untuk pencatatan pribadi tanpa <code>@tag</code>:",
         kb
       );
       return;
@@ -3442,7 +3607,7 @@ export function createBot() {
     if (data.startsWith("flow:set:wsave:")) {
       const walletId = parseInt(data.replace("flow:set:wsave:", ""), 10);
       const { user: updatedUser, wallet } = await updateUserDefaultWallet(user.id, walletId);
-      await safeAnswerCallback(ctx, `Dompet default: ${wallet.name}`);
+      await safeAnswerCallback(ctx, `Pos default: ${wallet.name}`);
       if (updatedUser) {
         const { html, kb } = await buildSettingsView(updatedUser);
         await safeEditMessageHtml(ctx, html, kb);

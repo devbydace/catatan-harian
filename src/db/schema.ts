@@ -59,7 +59,7 @@ export const users = pgTable("users", {
   updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 });
 
-// 2. Wallets (Dompet Pribadi: Tunai, Bank, E-Wallet, Lain-lain + Dompet Bersama: Kas Keluarga)
+// 2. Wallets (Pos Alokasi Uang Pribadi: Harian & Transport, Kebutuhan & Tagihan, Tabungan, Jajan & Lainnya + Kas Keluarga)
 export const wallets = pgTable("wallets", {
   id: bigserial("id", { mode: "number" }).primaryKey(),
   userId: bigint("user_id", { mode: "number" })
@@ -70,7 +70,8 @@ export const wallets = pgTable("wallets", {
   }),
   isShared: boolean("is_shared").notNull().default(false),
   name: text("name").notNull(),
-  type: text("type").notNull().default("cash"), // cash | bank | ewallet | other | shared
+  emoji: text("emoji").notNull().default("💳"),
+  type: text("type").notNull().default("daily"), // daily | needs | saving | wants | custom | shared
   initialBalance: bigint("initial_balance", { mode: "number" }).notNull().default(0),
   isArchived: boolean("is_archived").notNull().default(false),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),

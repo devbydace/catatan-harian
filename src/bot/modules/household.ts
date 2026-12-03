@@ -118,6 +118,7 @@ export async function createHouseholdForUser(
       householdId: hh.id,
       isShared: true,
       name: "Kas Keluarga",
+      emoji: "🏠",
       type: "shared",
       initialBalance: 0,
     }),
@@ -220,7 +221,7 @@ export async function joinHouseholdByCode(
     throw new Error("Keluarga ini sudah beranggotakan 2 orang (Suami & Istri).");
   }
 
-  // Buat atau ambil akun pasangan (otomatis seed 4 dompet pribadi: Tunai, Bank, E-Wallet, Lain-lain)
+  // Buat atau ambil akun pasangan (otomatis seed 4 pos alokasi pribadi)
   const joiningUser = await getOrCreateUser(telegramUser);
 
   const creator = members[0];

@@ -9,7 +9,8 @@ import {
 } from "../../lib/date.js";
 
 /**
- * Mencocokkan nama dompet dari tag/input teks secara fleksibel (termasuk @kas, @bank, @ewallet, @tunai)
+ * Mencocokkan nama pos alokasi uang dari tag/input teks secara fleksibel
+ * (mendukung @harian, @kebutuhan, @tabungan, @jajan, @kas, maupun nama pos custom)
  */
 export function matchWalletByKeyword<
   T extends { id: number; name: string; type: string; isShared?: boolean }
@@ -18,7 +19,7 @@ export function matchWalletByKeyword<
   if (!tag) return undefined;
 
   return userWallets.find((w) => {
-    const wName = w.name.toLowerCase().replace(/[-_ ]/g, "");
+    const wName = w.name.toLowerCase().replace(/[-_ &]/g, "");
     if (wName === tag || wName.includes(tag) || tag.includes(wName)) return true;
     if (
       ["kas", "kaskeluarga", "keluarga", "bersama", "shared"].includes(tag) &&
@@ -27,21 +28,42 @@ export function matchWalletByKeyword<
       return true;
     }
     if (
-      ["bank", "jago", "bca", "bri", "mandiri", "bni", "bsi", "rekening"].includes(tag) &&
-      (w.type === "bank" || wName === "bank")
+      ["harian", "transport", "ongkos", "bensin", "daily", "cash", "tunai"].includes(tag) &&
+      (w.type === "daily" || w.type === "cash")
     ) {
-      return true;
-    }
-    if (["cash", "tunai"].includes(tag) && (w.type === "cash" || wName.includes("tunai"))) {
       return true;
     }
     if (
-      ["gopay", "ovo", "dana", "shopee", "shopeepay", "ewallet", "qris", "dompet"].includes(tag) &&
-      (w.type === "ewallet" || wName.includes("ewallet"))
+      [
+        "kebutuhan",
+        "tagihan",
+        "pokok",
+        "kos",
+        "cicilan",
+        "needs",
+        "bank",
+        "jago",
+        "bca",
+        "bri",
+        "mandiri",
+        "bni",
+        "bsi",
+        "rekening",
+      ].includes(tag) &&
+      (w.type === "needs" || w.type === "bank")
     ) {
       return true;
     }
-    if (["lain", "lainlain", "other"].includes(tag) && (w.type === "other" || wName.includes("lain"))) {
+    if (
+      ["tabungan", "darurat", "simpan", "saving", "gopay", "ovo", "dana", "ewallet"].includes(tag) &&
+      (w.type === "saving" || w.type === "ewallet")
+    ) {
+      return true;
+    }
+    if (
+      ["jajan", "hiburan", "kopi", "wants", "lain", "lainlain", "lainnya", "other"].includes(tag) &&
+      (w.type === "wants" || w.type === "other")
+    ) {
       return true;
     }
     return false;
@@ -274,6 +296,7 @@ export async function getUserBalances(userId: number, householdId?: number | nul
     return {
       id: w.id,
       name: w.name,
+      emoji: w.emoji,
       type: w.type,
       isShared: false,
       balance: currentBalance,
@@ -284,6 +307,7 @@ export async function getUserBalances(userId: number, householdId?: number | nul
     ? {
         id: sharedWallet.id,
         name: sharedWallet.name,
+        emoji: sharedWallet.emoji,
         type: sharedWallet.type,
         isShared: true,
         balance: sharedWallet.initialBalance + (deltaMap.get(sharedWallet.id) || 0),

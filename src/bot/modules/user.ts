@@ -53,23 +53,51 @@ export async function getOrCreateUser(telegramUser: {
     throw new Error("Gagal membuat user baru");
   }
 
-  // 2. Seed 4 dompet pribadi default: Tunai, Bank, E-Wallet, Lain-lain
-  const [cashWallet] = await db
+  // 2. Seed 4 Pos Alokasi Uang pribadi default: Harian & Transport, Kebutuhan & Tagihan, Tabungan, Jajan & Lainnya
+  const [dailyWallet] = await db
     .insert(wallets)
     .values([
-      { userId: newUser.id, isShared: false, name: "Tunai", type: "cash", initialBalance: 0 },
-      { userId: newUser.id, isShared: false, name: "Bank", type: "bank", initialBalance: 0 },
-      { userId: newUser.id, isShared: false, name: "E-Wallet", type: "ewallet", initialBalance: 0 },
-      { userId: newUser.id, isShared: false, name: "Lain-lain", type: "other", initialBalance: 0 },
+      {
+        userId: newUser.id,
+        isShared: false,
+        name: "Harian & Transport",
+        emoji: "🛵",
+        type: "daily",
+        initialBalance: 0,
+      },
+      {
+        userId: newUser.id,
+        isShared: false,
+        name: "Kebutuhan & Tagihan",
+        emoji: "💼",
+        type: "needs",
+        initialBalance: 0,
+      },
+      {
+        userId: newUser.id,
+        isShared: false,
+        name: "Tabungan",
+        emoji: "🎯",
+        type: "saving",
+        initialBalance: 0,
+      },
+      {
+        userId: newUser.id,
+        isShared: false,
+        name: "Jajan & Lainnya",
+        emoji: "☕",
+        type: "wants",
+        initialBalance: 0,
+      },
     ])
     .returning();
 
-  if (cashWallet) {
+  if (dailyWallet) {
     await db
       .update(users)
-      .set({ defaultWalletId: cashWallet.id })
+      .set({ defaultWalletId: dailyWallet.id })
       .where(eq(users.id, newUser.id));
-    newUser.defaultWalletId = cashWallet.id;
+    newUser.defaultWalletId = dailyWallet.id;
   }
 
   // 3. Seed kategori pribadi default + inisialisasi profil gaji secara paralel
@@ -181,17 +209,17 @@ export async function updateUserFamilyRole(
 }
 
 /**
- * Mengubah dompet default milik user (dipakai untuk input cepat tanpa @tag dan ongkos absen)
+ * Mengubah pos alokasi default milik user (dipakai untuk input cepat tanpa @tag dan ongkos absen)
  */
 export async function updateUserDefaultWallet(userId: number, walletId: number) {
   const [wallet] = await db
     .select()
     .from(wallets)
-    .where(and(eq(wallets.id, walletId), eq(wallets.userId, userId)))
+    .where(and(eq(wallets.id, walletId), eq(wallets.userId, userId), eq(wallets.isArchived, false)))
     .limit(1);
 
   if (!wallet) {
-    throw new Error("Dompet tidak ditemukan.");
+    throw new Error("Pos alokasi tidak ditemukan.");
   }
 
   const [updated] = await db
@@ -201,6 +229,114 @@ export async function updateUserDefaultWallet(userId: number, walletId: number) 
     .returning();
 
   return { user: updated, wallet };
+}
+
+/**
+ * Menambahkan Pos Alokasi Uang pribadi baru
+ */
+export async function createPersonalAllocationWallet(
+  userId: number,
+  emoji: string,
+  name: string
+) {
+  const cleanName = name.trim();
+  if (!cleanName) {
+    throw new Error("Nama pos alokasi tidak boleh kosong.");
+  }
+
+  const [created] = await db
+    .insert(wallets)
+    .values({
+      userId,
+      isShared: false,
+      name: cleanName,
+      emoji: emoji.trim() || "💳",
+      type: "custom",
+      initialBalance: 0,
+    })
+    .returning();
+
+  return created || null;
+}
+
+/**
+ * Mengubah nama dan emoji Pos Alokasi Uang pribadi
+ */
+export async function renamePersonalAllocationWallet(
+  userId: number,
+  walletId: number,
+  emoji: string,
+  name: string
+) {
+  const cleanName = name.trim();
+  if (!cleanName) {
+    throw new Error("Nama pos alokasi tidak boleh kosong.");
+  }
+
+  const [updated] = await db
+    .update(wallets)
+    .set({
+      name: cleanName,
+      emoji: emoji.trim() || "💳",
+    })
+    .where(
+      and(
+        eq(wallets.id, walletId),
+        eq(wallets.userId, userId),
+        eq(wallets.isShared, false)
+      )
+    )
+    .returning();
+
+  if (!updated) {
+    throw new Error("Pos alokasi pribadi tidak ditemukan.");
+  }
+  return updated;
+}
+
+/**
+ * Mengarsipkan (menghapus dari daftar aktif) Pos Alokasi Uang pribadi tanpa menghilangkan riwayat transaksi.
+ * Menjaga minimal 1 pos alokasi aktif dan otomatis memindahkan defaultWalletId bila perlu.
+ */
+export async function archivePersonalAllocationWallet(userId: number, walletId: number) {
+  const activePersonal = await db
+    .select()
+    .from(wallets)
+    .where(
+      and(
+        eq(wallets.userId, userId),
+        eq(wallets.isShared, false),
+        eq(wallets.isArchived, false)
+      )
+    );
+
+  const target = activePersonal.find((w) => w.id === walletId);
+  if (!target) {
+    throw new Error("Pos alokasi tidak ditemukan.");
+  }
+  if (activePersonal.length <= 1) {
+    throw new Error("Minimal harus ada 1 pos alokasi pribadi yang aktif.");
+  }
+
+  const [archived] = await db
+    .update(wallets)
+    .set({ isArchived: true })
+    .where(and(eq(wallets.id, walletId), eq(wallets.userId, userId)))
+    .returning();
+
+  const remaining = activePersonal.filter((w) => w.id !== walletId).sort((a, b) => a.id - b.id);
+  const nextDefault = remaining[0];
+  if (nextDefault) {
+    const [u] = await db.select().from(users).where(eq(users.id, userId)).limit(1);
+    if (u && u.defaultWalletId === walletId) {
+      await db
+        .update(users)
+        .set({ defaultWalletId: nextDefault.id, updatedAt: new Date() })
+        .where(eq(users.id, userId));
+    }
+  }
+
+  return archived || null;
 }
 
 /**

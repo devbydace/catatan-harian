@@ -12,14 +12,37 @@ export function escapeHtml(input: string | number | null | undefined): string {
 }
 
 /**
- * Mendapatkan ikon dompet sesuai tipe
+ * Mendapatkan ikon pos alokasi uang / dompet sesuai emoji kustom atau tipenya
  */
-export function getWalletIcon(type: string): string {
+export function getWalletIcon(type: string, customEmoji?: string | null): string {
+  if (customEmoji && customEmoji.trim() !== "") return customEmoji;
   if (type === "shared") return "🏠";
-  if (type === "cash") return "💵";
-  if (type === "bank") return "🏦";
-  if (type === "ewallet") return "📱";
+  if (type === "daily" || type === "cash") return "🛵";
+  if (type === "needs" || type === "bank") return "💼";
+  if (type === "saving" || type === "ewallet") return "🎯";
+  if (type === "wants" || type === "other") return "☕";
   return "💳";
+}
+
+/**
+ * Memisahkan emoji di awal teks (opsional) dan nama item (untuk Pos Alokasi & Kategori)
+ */
+export function extractEmojiAndName(
+  rawText: string,
+  fallbackEmoji: string = "💳"
+): { emoji: string; name: string } {
+  const trimmed = rawText.trim();
+  const tokens = trimmed.split(/\s+/).filter(Boolean);
+  if (tokens.length >= 2 && tokens[0] && !/^[a-zA-Z0-9]+$/.test(tokens[0])) {
+    return {
+      emoji: tokens[0],
+      name: tokens.slice(1).join(" "),
+    };
+  }
+  return {
+    emoji: fallbackEmoji,
+    name: trimmed,
+  };
 }
 
 /**

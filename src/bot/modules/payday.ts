@@ -56,19 +56,29 @@ async function loadUserContextForPayday(userId: number, householdId?: number | n
   });
 
   const kasWallet = sortedWallets.find((w) => w.isShared) || null;
-  const bankWallet =
-    sortedWallets.find((w) => !w.isShared && w.type === "bank") || sortedWallets[0] || null;
-  const ewallet = sortedWallets.find((w) => !w.isShared && w.type === "ewallet") || bankWallet;
-  const cashWallet = sortedWallets.find((w) => !w.isShared && w.type === "cash") || bankWallet;
+  const needsWallet =
+    sortedWallets.find((w) => !w.isShared && (w.type === "needs" || w.type === "bank")) ||
+    sortedWallets[0] ||
+    null;
+  const dailyWallet =
+    sortedWallets.find((w) => !w.isShared && (w.type === "daily" || w.type === "cash")) ||
+    needsWallet;
+  const savingWallet =
+    sortedWallets.find((w) => !w.isShared && (w.type === "saving" || w.type === "ewallet")) ||
+    needsWallet;
+  const wantsWallet =
+    sortedWallets.find((w) => !w.isShared && (w.type === "wants" || w.type === "other")) ||
+    dailyWallet;
   const primaryGoal = goals.find((g) => g.isShared) || goals[0] || null;
 
   return {
     userWallets: sortedWallets,
     goals,
     kasWallet,
-    bankWallet,
-    ewallet,
-    cashWallet,
+    needsWallet,
+    dailyWallet,
+    savingWallet,
+    wantsWallet,
     primaryGoal,
   };
 }
@@ -78,7 +88,7 @@ function resolveAutoTarget(
   item: { name: string; walletHint?: string }
 ): { targetWalletId: number | null; targetGoalId: number | null } {
   const lower = item.name.toLowerCase();
-  let targetWalletId = ctx.bankWallet?.id ?? null;
+  let targetWalletId = ctx.dailyWallet?.id ?? ctx.needsWallet?.id ?? null;
   let targetGoalId: number | null = null;
 
   if (item.walletHint) {
@@ -86,29 +96,40 @@ function resolveAutoTarget(
     if (matched) {
       targetWalletId = matched.id;
     }
-  } else if (
-    ctx.kasWallet &&
-    (lower.includes("kas") ||
-      lower.includes("keluarga") ||
-      lower.includes("makan") ||
-      lower.includes("kos") ||
-      lower.includes("bersama"))
-  ) {
-    targetWalletId = ctx.kasWallet.id;
-  } else if (lower.includes("tunai") || lower.includes("cash") || lower.includes("pegang")) {
-    targetWalletId = ctx.cashWallet?.id ?? targetWalletId;
-  } else if (
-    lower.includes("ewallet") ||
-    lower.includes("jajan") ||
-    lower.includes("harian") ||
-    lower.includes("gopay") ||
-    lower.includes("ovo") ||
-    lower.includes("dana")
-  ) {
-    targetWalletId = ctx.ewallet?.id ?? targetWalletId;
-  } else if (lower.includes("tabung") || lower.includes("darurat") || lower.includes("simpan")) {
-    targetGoalId = ctx.primaryGoal?.id ?? null;
-    targetWalletId = ctx.primaryGoal?.walletId ?? ctx.bankWallet?.id ?? targetWalletId;
+  } else {
+    // 1. Cek kecocokan langsung dengan nama pos alokasi yang dimiliki user
+    const directMatch = matchWalletByKeyword(ctx.userWallets, item.name);
+    if (directMatch) {
+      targetWalletId = directMatch.id;
+    } else if (
+      ctx.kasWallet &&
+      (lower.includes("kas") ||
+        lower.includes("keluarga") ||
+        lower.includes("makan") ||
+        lower.includes("kos") ||
+        lower.includes("bersama"))
+    ) {
+      targetWalletId = ctx.kasWallet.id;
+    } else if (lower.includes("harian") || lower.includes("transport") || lower.includes("ongkos")) {
+      targetWalletId = ctx.dailyWallet?.id ?? targetWalletId;
+    } else if (
+      lower.includes("kebutuhan") ||
+      lower.includes("tagihan") ||
+      lower.includes("pokok") ||
+      lower.includes("cicil")
+    ) {
+      targetWalletId = ctx.needsWallet?.id ?? targetWalletId;
+    } else if (lower.includes("jajan") || lower.includes("hiburan") || lower.includes("lain")) {
+      targetWalletId = ctx.wantsWallet?.id ?? targetWalletId;
+    } else if (lower.includes("tabung") || lower.includes("darurat") || lower.includes("simpan")) {
+      targetGoalId = ctx.primaryGoal?.id ?? null;
+      targetWalletId = ctx.savingWallet?.id ?? ctx.primaryGoal?.walletId ?? targetWalletId;
+    }
+
+    // Jika tetap mengandung tabungan/darurat, kaitkan juga dengan target tabungan bila ada
+    if (!targetGoalId && (lower.includes("tabung") || lower.includes("darurat") || lower.includes("simpan"))) {
+      targetGoalId = ctx.primaryGoal?.id ?? null;
+    }
   }
 
   return { targetWalletId, targetGoalId };
@@ -186,69 +207,69 @@ export async function applyPaydayPreset(
         name: "Kas Keluarga",
         emoji: "🏠",
         percentage: 40,
-        targetWalletId: ctx.kasWallet?.id ?? ctx.bankWallet?.id ?? null,
+        targetWalletId: ctx.kasWallet?.id ?? ctx.needsWallet?.id ?? null,
         targetGoalId: null,
       },
       {
-        name: "Kebutuhan Pribadi",
-        emoji: "🏦",
+        name: "Kebutuhan & Tagihan",
+        emoji: "💼",
         percentage: 40,
-        targetWalletId: ctx.bankWallet?.id ?? null,
+        targetWalletId: ctx.needsWallet?.id ?? null,
         targetGoalId: null,
       },
       {
         name: "Tabungan",
         emoji: "🎯",
         percentage: 20,
-        targetWalletId: ctx.primaryGoal?.walletId ?? ctx.bankWallet?.id ?? null,
+        targetWalletId: ctx.savingWallet?.id ?? ctx.primaryGoal?.walletId ?? null,
         targetGoalId: ctx.primaryGoal?.id ?? null,
       },
     ];
   } else if (preset === "60_20_20") {
     items = [
       {
-        name: ctx.kasWallet ? "Kas & Kebutuhan" : "Kebutuhan Pokok",
-        emoji: ctx.kasWallet ? "🏠" : "🏦",
+        name: ctx.kasWallet ? "Kas & Kebutuhan" : "Kebutuhan & Tagihan",
+        emoji: ctx.kasWallet ? "🏠" : "💼",
         percentage: 60,
-        targetWalletId: ctx.kasWallet?.id ?? ctx.bankWallet?.id ?? null,
+        targetWalletId: ctx.kasWallet?.id ?? ctx.needsWallet?.id ?? null,
         targetGoalId: null,
       },
       {
-        name: "Harian & Jajan",
-        emoji: "📱",
+        name: "Harian & Transport",
+        emoji: "🛵",
         percentage: 20,
-        targetWalletId: ctx.ewallet?.id ?? ctx.cashWallet?.id ?? null,
+        targetWalletId: ctx.dailyWallet?.id ?? ctx.wantsWallet?.id ?? null,
         targetGoalId: null,
       },
       {
         name: "Tabungan",
         emoji: "🎯",
         percentage: 20,
-        targetWalletId: ctx.primaryGoal?.walletId ?? ctx.bankWallet?.id ?? null,
+        targetWalletId: ctx.savingWallet?.id ?? ctx.primaryGoal?.walletId ?? null,
         targetGoalId: ctx.primaryGoal?.id ?? null,
       },
     ];
   } else {
     items = [
       {
-        name: ctx.kasWallet ? "Kas Keluarga" : "Kebutuhan Pokok",
-        emoji: ctx.kasWallet ? "🏠" : "🏦",
+        name: ctx.kasWallet ? "Kas Keluarga" : "Kebutuhan & Tagihan",
+        emoji: ctx.kasWallet ? "🏠" : "💼",
         percentage: 50,
-        targetWalletId: ctx.kasWallet?.id ?? ctx.bankWallet?.id ?? null,
+        targetWalletId: ctx.kasWallet?.id ?? ctx.needsWallet?.id ?? null,
         targetGoalId: null,
       },
       {
-        name: "Harian & Pribadi",
-        emoji: "📱",
+        name: "Harian & Transport",
+        emoji: "🛵",
         percentage: 30,
-        targetWalletId: ctx.ewallet?.id ?? ctx.bankWallet?.id ?? null,
+        targetWalletId: ctx.dailyWallet?.id ?? ctx.wantsWallet?.id ?? null,
         targetGoalId: null,
       },
       {
         name: "Tabungan",
         emoji: "🎯",
         percentage: 20,
-        targetWalletId: ctx.primaryGoal?.walletId ?? ctx.bankWallet?.id ?? null,
+        targetWalletId: ctx.savingWallet?.id ?? ctx.primaryGoal?.walletId ?? null,
         targetGoalId: ctx.primaryGoal?.id ?? null,
       },
     ];
@@ -431,7 +452,8 @@ export async function executePaydaySplit(
     (defaultPersonalWalletId
       ? ctx.userWallets.find((w) => w.id === defaultPersonalWalletId && !w.isShared)
       : undefined) ||
-    ctx.bankWallet ||
+    ctx.dailyWallet ||
+    ctx.needsWallet ||
     ctx.userWallets[0];
 
   if (!defaultPersonal) {

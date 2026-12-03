@@ -245,15 +245,15 @@ export function getFamilyManageKeyboard(): InlineKeyboard {
 }
 
 /**
- * Wizard Setor Kas Keluarga - Step 1: Pilih Dompet Sumber Pribadi
+ * Wizard Setor Kas Keluarga - Step 1: Pilih Pos Alokasi Sumber Pribadi
  */
 export function getContributeKasWalletKeyboard(
-  personalWallets: Array<{ id: number; name: string; type: string }>
+  personalWallets: Array<{ id: number; name: string; type: string; emoji?: string }>
 ): InlineKeyboard {
   const kb = new InlineKeyboard();
   let col = 0;
   for (const w of personalWallets) {
-    kb.text(`${getWalletIcon(w.type)} ${w.name}`, `flow:kas:from:${w.id}`);
+    kb.text(`${getWalletIcon(w.type, w.emoji)} ${w.name}`, `flow:kas:from:${w.id}`);
     col++;
     if (col % 2 === 0) kb.row();
   }
@@ -391,7 +391,7 @@ export function getEditPaydayItemKeyboard(
   return new InlineKeyboard()
     .text("💵 Ubah Nominal / Sisa", `flow:split:item_amt:${itemId}`)
     .row()
-    .text("💳 Ganti Dompet Tujuan", `flow:split:item_wal:${itemId}`)
+    .text("💳 Ganti Pos Tujuan", `flow:split:item_wal:${itemId}`)
     .text(hasGoalLinked ? "🎯 Ubah Tabungan" : "🎯 Kaitkan Tabungan", `flow:split:item_goal:${itemId}`)
     .row()
     .text("🗑️ Hapus Pos Ini", `flow:split:item_del:${itemId}`)
@@ -415,15 +415,15 @@ export function getPaydayPresetKeyboard(hasHousehold: boolean): InlineKeyboard {
 }
 
 /**
- * Wizard Sesuaikan Saldo Dompet - Step 1: Pilih Dompet (termasuk Kas Keluarga)
+ * Wizard Sesuaikan Saldo - Step 1: Pilih Pos Alokasi (termasuk Kas Keluarga)
  */
 export function getAdjustWalletSelectKeyboard(
-  wallets: Array<{ id: number; name: string; type: string }>
+  wallets: Array<{ id: number; name: string; type: string; emoji?: string }>
 ): InlineKeyboard {
   const keyboard = new InlineKeyboard();
   let col = 0;
   for (const w of wallets) {
-    keyboard.text(`${getWalletIcon(w.type)} ${w.name}`, `flow:adj:w:${w.id}`);
+    keyboard.text(`${getWalletIcon(w.type, w.emoji)} ${w.name}`, `flow:adj:w:${w.id}`);
     col++;
     if (col % 2 === 0) keyboard.row();
   }
@@ -433,7 +433,7 @@ export function getAdjustWalletSelectKeyboard(
 }
 
 /**
- * Wizard Sesuaikan Saldo Dompet - Step 2: Pilih Saldo Baru / Custom
+ * Wizard Sesuaikan Saldo - Step 2: Pilih Saldo Baru / Custom
  */
 export function getAdjustWalletAmountKeyboard(walletId: number): InlineKeyboard {
   return new InlineKeyboard()
@@ -448,19 +448,19 @@ export function getAdjustWalletAmountKeyboard(walletId: number): InlineKeyboard 
     .row()
     .text("✏️ Masukkan Saldo Riil (Custom)", `flow:adj:custom:${walletId}`)
     .row()
-    .text("🔙 Pilih Dompet Lain", "flow:adj:start");
+    .text("🔙 Pilih Pos Lain", "flow:adj:start");
 }
 
 /**
- * Wizard Transfer Saldo - Step 1: Pilih Dompet Asal
+ * Wizard Pindah Saldo Antar Pos - Step 1: Pilih Pos Asal
  */
 export function getTransferFromKeyboard(
-  wallets: Array<{ id: number; name: string; type: string }>
+  wallets: Array<{ id: number; name: string; type: string; emoji?: string }>
 ): InlineKeyboard {
   const keyboard = new InlineKeyboard();
   let col = 0;
   for (const w of wallets) {
-    keyboard.text(`${getWalletIcon(w.type)} ${w.name}`, `flow:tr:from:${w.id}`);
+    keyboard.text(`${getWalletIcon(w.type, w.emoji)} ${w.name}`, `flow:tr:from:${w.id}`);
     col++;
     if (col % 2 === 0) keyboard.row();
   }
@@ -470,23 +470,62 @@ export function getTransferFromKeyboard(
 }
 
 /**
- * Wizard Transfer Saldo - Step 2: Pilih Dompet Tujuan
+ * Wizard Pindah Saldo Antar Pos - Step 2: Pilih Pos Tujuan
  */
 export function getTransferToKeyboard(
   fromId: number,
-  wallets: Array<{ id: number; name: string; type: string }>
+  wallets: Array<{ id: number; name: string; type: string; emoji?: string }>
 ): InlineKeyboard {
   const keyboard = new InlineKeyboard();
   let col = 0;
   for (const w of wallets) {
     if (w.id === fromId) continue;
-    keyboard.text(`${getWalletIcon(w.type)} ${w.name}`, `flow:tr:to:${fromId}:${w.id}`);
+    keyboard.text(`${getWalletIcon(w.type, w.emoji)} ${w.name}`, `flow:tr:to:${fromId}:${w.id}`);
     col++;
     if (col % 2 === 0) keyboard.row();
   }
   if (col % 2 !== 0) keyboard.row();
   keyboard.text("🔙 Kembali", "flow:tr:start");
   return keyboard;
+}
+
+/**
+ * Menu Kelola Pos Alokasi Uang (Tambah, Ubah Nama/Emoji, Jadikan Default, Arsipkan)
+ */
+export function getManageWalletsKeyboard(
+  personalWallets: Array<{ id: number; name: string; type: string; emoji?: string }>,
+  defaultWalletId?: number | null
+): InlineKeyboard {
+  const kb = new InlineKeyboard();
+  for (const w of personalWallets) {
+    const defBadge = w.id === defaultWalletId ? " ⭐" : "";
+    kb.text(
+      `✏️ ${getWalletIcon(w.type, w.emoji)} ${w.name}${defBadge}`,
+      `flow:wal:item:${w.id}`
+    ).row();
+  }
+  kb.text("➕ Tambah Pos Alokasi Baru", "flow:wal:add")
+    .row()
+    .text("🔙 Kembali ke Saldo", "act:saldo");
+  return kb;
+}
+
+/**
+ * Detail Edit 1 Pos Alokasi Pribadi
+ */
+export function getEditWalletDetailKeyboard(
+  walletId: number,
+  isDefault: boolean
+): InlineKeyboard {
+  const kb = new InlineKeyboard()
+    .text("✏️ Ubah Nama & Emoji", `flow:wal:rename:${walletId}`)
+    .row();
+  if (!isDefault) {
+    kb.text("⭐ Jadikan Pos Default", `flow:wal:default:${walletId}`).row();
+  }
+  kb.text("🗑️ Arsipkan / Hapus Pos", `flow:wal:del:${walletId}`)
+    .text("🔙 Daftar Pos", "flow:wal:manage");
+  return kb;
 }
 
 /**
@@ -589,7 +628,7 @@ export function getSetGajiDeductionKeyboard(): InlineKeyboard {
  */
 export function getTransactionActionKeyboard(transactionId: number): InlineKeyboard {
   return new InlineKeyboard()
-    .text("💳 Ganti Dompet", `tx:chwal:${transactionId}`)
+    .text("💳 Ganti Pos Alokasi", `tx:chwal:${transactionId}`)
     .text("📂 Ganti Kategori", `tx:chcat:${transactionId}`)
     .row()
     .text("🗑️ Hapus (Undo)", `tx:delete:${transactionId}`)
@@ -689,7 +728,7 @@ export function getSettingsKeyboard(
   partnerNotifyEnabled: boolean
 ): InlineKeyboard {
   return new InlineKeyboard()
-    .text("💳 Ubah Dompet Default", "flow:set:wallet")
+    .text("💳 Ubah Pos Default", "flow:set:wallet")
     .text("🏷️ Tambah Kategori", "flow:set:addcat")
     .row()
     .text(

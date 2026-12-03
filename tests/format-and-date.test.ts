@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   escapeHtml,
+  extractEmojiAndName,
   renderProgressBar,
   getWalletIcon,
   getAttendanceBadge,
@@ -22,10 +23,17 @@ describe("HTML Formatting & Escaping", () => {
     expect(escapeHtml(null)).toBe("");
   });
 
-  it("merender progress bar dan badge dengan akurat", () => {
+  it("merender progress bar, ikon pos alokasi, dan extractEmojiAndName dengan akurat", () => {
     expect(renderProgressBar(50, 8)).toBe("████░░░░");
     expect(renderProgressBar(125, 8)).toBe("████████");
-    expect(getWalletIcon("bank")).toBe("🏦");
+    expect(getWalletIcon("daily")).toBe("🛵");
+    expect(getWalletIcon("needs")).toBe("💼");
+    expect(getWalletIcon("saving")).toBe("🎯");
+    expect(getWalletIcon("wants")).toBe("☕");
+    expect(getWalletIcon("shared")).toBe("🏠");
+    expect(getWalletIcon("custom", "🕌")).toBe("🕌");
+    expect(extractEmojiAndName("🕌 Sedekah")).toEqual({ emoji: "🕌", name: "Sedekah" });
+    expect(extractEmojiAndName("Pendidikan", "🎓")).toEqual({ emoji: "🎓", name: "Pendidikan" });
     expect(getAttendanceBadge("berangkat")).toContain("Berangkat");
   });
 });

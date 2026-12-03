@@ -157,31 +157,37 @@ describe("Payday Split (Manual Rupiah & Persen) & Saving Goal Utilities", () => 
   });
 });
 
-describe("Family Wallet Matching (@kas & @bank)", () => {
+describe("Family Allocation Wallets Matching (@harian, @kebutuhan, @tabungan, @jajan, @kas)", () => {
   const sampleWallets = [
-    { id: 1, name: "Tunai", type: "cash", isShared: false },
-    { id: 2, name: "Bank", type: "bank", isShared: false },
-    { id: 3, name: "E-Wallet", type: "ewallet", isShared: false },
-    { id: 4, name: "Lain-lain", type: "other", isShared: false },
-    { id: 5, name: "Kas Keluarga", type: "shared", isShared: true },
+    { id: 1, name: "Harian & Transport", emoji: "🛵", type: "daily", isShared: false },
+    { id: 2, name: "Kebutuhan & Tagihan", emoji: "💼", type: "needs", isShared: false },
+    { id: 3, name: "Tabungan", emoji: "🎯", type: "saving", isShared: false },
+    { id: 4, name: "Jajan & Lainnya", emoji: "☕", type: "wants", isShared: false },
+    { id: 5, name: "Kas Keluarga", emoji: "🏠", type: "shared", isShared: true },
+    { id: 6, name: "Sedekah", emoji: "🕌", type: "custom", isShared: false },
   ];
 
-  it("mencocokkan tag @kas/@keluarga ke Kas Keluarga dan @bank/@bca/@jago ke Bank", () => {
+  it("mencocokkan tag @harian, @kebutuhan, @tabungan, @jajan, @kas, dan pos custom @sedekah", () => {
+    expect(matchWalletByKeyword(sampleWallets, "harian")?.id).toBe(1);
+    expect(matchWalletByKeyword(sampleWallets, "transport")?.id).toBe(1);
+    expect(matchWalletByKeyword(sampleWallets, "kebutuhan")?.id).toBe(2);
+    expect(matchWalletByKeyword(sampleWallets, "tagihan")?.id).toBe(2);
+    expect(matchWalletByKeyword(sampleWallets, "tabungan")?.id).toBe(3);
+    expect(matchWalletByKeyword(sampleWallets, "jajan")?.id).toBe(4);
     expect(matchWalletByKeyword(sampleWallets, "kas")?.id).toBe(5);
-    expect(matchWalletByKeyword(sampleWallets, "keluarga")?.id).toBe(5);
-    expect(matchWalletByKeyword(sampleWallets, "bank")?.id).toBe(2);
-    expect(matchWalletByKeyword(sampleWallets, "jago")?.id).toBe(2);
-    expect(matchWalletByKeyword(sampleWallets, "bca")?.id).toBe(2);
-    expect(matchWalletByKeyword(sampleWallets, "ewallet")?.id).toBe(3);
+    expect(matchWalletByKeyword(sampleWallets, "sedekah")?.id).toBe(6);
   });
 
-  it("parseQuickTransaction menangkap @kas untuk uang makan keluarga", () => {
-    const parsed = parseQuickTransaction("uang makan 35rb @kas");
-    expect(parsed).toEqual({
+  it("parseQuickTransaction menangkap @kas untuk uang makan keluarga dan @jajan untuk jajan", () => {
+    const parsedKas = parseQuickTransaction("uang makan 35rb @kas");
+    expect(parsedKas).toEqual({
       amount: 35000,
       type: "expense",
       note: "uang makan",
       walletName: "kas",
     });
+
+    const parsedJajan = parseQuickTransaction("ngopi 20rb @jajan");
+    expect(parsedJajan?.walletName).toBe("jajan");
   });
 });
